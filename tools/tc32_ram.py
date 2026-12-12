@@ -135,10 +135,15 @@ def main():
     if args.func:
         fn = int(args.func, 16)
         print(f"== function 0x{fn:05x} ==")
+        found = 0
         for v in sorted(hits):
-            for a, kind, size, f in hits[v]:
+            for a, kind, size, f, tx in hits[v]:
                 if f == fn:
-                    print(f"  {kind} {size}B  0x{a:05x} -> 0x{v:06x}")
+                    found += 1
+                    print(f"  {kind} {size}B  0x{a:05x} -> 0x{v:06x}  {tx}")
+        if not found:
+            print("  (no constant-propagated access in this function)")
+        return
 
     lo, hi = (int(x, 16) for x in (args.region or "0x0:0xffffffff").split(":"))
     rows = [(v, hits[v]) for v in sorted(hits) if lo <= v <= hi]

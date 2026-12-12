@@ -9,8 +9,9 @@ frame: Frame Control(2) | Product ID(2) | Frame Counter(1) | [MAC(6)] |
 
 Usage:
     python tools/mibeacon.py --selftest
-    python tools/mibeacon.py --parse "8f 03 00 40 34 12 00"
-    python tools/mibeacon.py --rom
+    python tools/mibeacon.py --parse "0f 16 95 fe 30 58 5b 05 0a 07 9a 99 38 c1 a4 08"
+    python tools/mibeacon.py --rom                    # scan-response slot of the ROM
+    python tools/mibeacon.py --rom --offset 0xcd00    # or an explicit offset
 """
 import argparse
 import struct
@@ -90,7 +91,11 @@ def decode(raw):
     else:
         raise ValueError(f"AD type 0x{atype:02x} carries no MiBeacon")
 
+    if len(payload) < 2:
+        raise ValueError("payload too short for a 16-bit identifier")
     f = payload[2:]
+    if len(f) < 4:
+        raise ValueError(f"frame needs >= 4 bytes after the id, got {len(f)}")
     out = {"source": source, "ident": ident}
     fc, pid = struct.unpack_from("<HH", f, 0)
     counter = f[4] if len(f) >= 5 else None
@@ -179,29 +184,83 @@ def selftest():
     print(f"  encoded: {built.hex(' ')}")
 
 
+def _try_decode(raw):
+    """Return (info, None) or (None, reason)."""
+    try:
+        return decode(raw), None
+    except (ValueError, struct.error) as exc:
+        return None, str(exc)
+
+
+def _enumerate_ad(rom, base):
+    """Yield (offset, raw AD structure) candidates around `base`.
+
+    The AD offset in a ROM image moves when the firmware changes (and the
+    placeholder at 0xCD13 in this image is not a MiBeacon at all), so walk the
+    real AD chain instead of trusting one hardcoded address.
+    """
+    start = max(0, base - 0x20)
+    stop = min(len(rom), base + 0x60)
+    for off in range(start, stop):
+        alen = rom[off]
+        if alen < 3 or alen > 31 or off + 1 + alen > len(rom):
+            continue
+        if rom[off + 1] not in (AD_SERVICE_DATA, AD_MANUFACTURER):
+            continue
+        yield off, rom[off:off + 1 + alen]
+
+
 def main():
+    root = Path(__file__).resolve().parents[1]
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--parse", help="hex bytes of one AD structure")
-    ap.add_argument("--rom", nargs="?", const="firmware/rom_512k.bin",
+    ap.add_argument("--rom", nargs="?", const=str(root / "firmware" / "rom_512k.bin"),
                     help="decode the scan-response slot of a ROM image")
+    ap.add_argument("--offset", default="0xCD13",
+                    help="hit offset to start from (default 0xCD13; nearby AD "
+                         "structures are tried as well)")
     ap.add_argument("--selftest", action="store_true")
     args = ap.parse_args()
 
     if args.selftest:
         selftest()
         return 0
-    if args.parse or args.rom:
-        if args.parse:
-            raw = bytes.fromhex(args.parse)
-        else:
-            rom = Path(args.rom).read_bytes()
-            raw = rom[0xCD13:0xCD13 + rom[0xCD13] + 1]
+
+    if args.parse:
         try:
-            show(decode(raw))
-        except ValueError as exc:
-            print(f"  not a MiBeacon: {exc}")
-            print(f"  raw: {raw.hex(' ')}")
-        return 0
+            raw = bytes.fromhex(args.parse)
+        except ValueError:
+            print(f"  not hex: {args.parse!r}")
+            return 1
+        info, why = _try_decode(raw)
+        if info:
+            show(info)
+            return 0
+        print(f"  not a MiBeacon: {why}")
+        print(f"  raw: {raw.hex(' ')}")
+        return 1
+
+    if args.rom:
+        path = Path(args.rom)
+        if not path.exists():
+            print(f"  no such file: {path}")
+            return 1
+        rom = path.read_bytes()
+        base = int(str(args.offset).replace("0x", ""), 16)
+        seen = []
+        for off, raw in _enumerate_ad(rom, base):
+            info, why = _try_decode(raw)
+            if info:
+                print(f"  MiBeacon @0x{off:05x}")
+                show(info)
+                return 0
+            seen.append((off, raw, why))
+        print(f"  no MiBeacon AD structure near 0x{base:05x} "
+              f"({len(seen)} 0x16/0xFF candidates, image {len(rom)} B)")
+        for off, raw, why in seen[:20]:
+            print(f"    @0x{off:05x} {raw.hex(' '):<48} {why}")
+        return 1
+
     ap.print_help()
     return 1
 

@@ -379,7 +379,9 @@ def main():
             print("    distinct:", " ".join(hex(x) for x in u))
 
     if args.table:
-        addr, count = (int(x, 0) for x in args.table.split(":"))
+        # Addresses are hex everywhere else in this tool (--range/--blocks/--func);
+        # int(x, 0) silently read "40000" as decimal 0x9c40.
+        addr, count = (int(x.replace("0x", ""), 16) for x in args.table.split(":"))
         stride = 4
         print(f"== table @0x{addr:05x} ({count} entries) ==")
         for i in range(count):

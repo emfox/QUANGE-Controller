@@ -45,8 +45,18 @@ def show_regions(rom):
         print(f"  {a:06x}-{b:06x}  {b-a:7d} B")
 
 
+def have(rom, off, n=1):
+    return off >= 0 and off + n <= len(rom)
+
+
 def show_header(rom, off):
+    if not have(rom, off, 0x1C):
+        print(f"  @{off:06x}  not present (image is {len(rom)} B)")
+        return
     size = struct.unpack_from("<I", rom, off + 0x18)[0]
+    if size < 0x20 or not have(rom, off, size):
+        print(f"  @{off:06x}  size field 0x{size:x} does not fit this image; skipping")
+        return
     body = rom[off:off + size]
     print(f"  @{off:06x}  size=0x{size:x} ({size} B)  magic08={rom[off+8:off+12]!r}")
     print(f"    words: " + " ".join(f"{w:08x}" for w in struct.unpack_from("<8I", rom, off)))
@@ -56,6 +66,9 @@ def show_header(rom, off):
 
 
 def show_ad(rom, start, label, limit=40):
+    if not have(rom, start, 2):
+        print(f"  {label} @{start:06x}  not present (image is {len(rom)} B)")
+        return
     print(f"  {label} @{start:06x}")
     i = start
     while i < start + limit:
@@ -73,6 +86,8 @@ def show_ad(rom, start, label, limit=40):
 
 def read_logs(rom):
     out = []
+    if not have(rom, LOG_BASE, LOG_SLOTS * LOG_STRIDE):
+        return []
     for i in range(LOG_SLOTS):
         b = rom[LOG_BASE + i * LOG_STRIDE:LOG_BASE + (i + 1) * LOG_STRIDE]
         out.append((struct.unpack_from(">I", b)[0], struct.unpack_from(">H", b, 4)[0], b[6], b[7]))
@@ -80,6 +95,10 @@ def read_logs(rom):
 
 
 def show_logs(rom, full):
+    if not have(rom, LOG_BASE, LOG_SLOTS * LOG_STRIDE):
+        print(f"  log table @0x{LOG_BASE:06x} not present in this image "
+              f"({len(rom)} B); use firmware/rom_512k.bin")
+        return
     recs = read_logs(rom)
     used = [i for i, r in enumerate(recs) if any(rom[LOG_BASE+i*8:LOG_BASE+i*8+8])]
     print(f"  {LOG_SLOTS} slots x {LOG_STRIDE} B @0x{LOG_BASE:06x}, used={len(used)}")
@@ -97,13 +116,17 @@ def show_logs(rom, full):
 
 def show_scalars(rom):
     for off in (0x40640, 0x41000, 0x42000, 0x45000, 0x46000, 0x76000, 0x77000, 0x770C0, 0x771C0):
-        print(f"  @{off:06x}: {rom[off:off+16].hex(' ')}")
-    ts = struct.unpack_from("<I", rom, 0x46000)[0]
-    print(f"  0x46000 as unix seconds = {wall(ts)}")
+        if have(rom, off, 16):
+            print(f"  @{off:06x}: {rom[off:off+16].hex(' ')}")
+        else:
+            print(f"  @{off:06x}: absent")
+    if have(rom, 0x46000, 4):
+        ts = struct.unpack_from("<I", rom, 0x46000)[0]
+        print(f"  0x46000 as unix seconds = {wall(ts)}")
 
 
 def show_strings(rom):
-    for m in re.finditer(rb"[ -~]{8,}", rom[:0xD3E4]):
+    for m in re.finditer(rb"[ -~]{8,}", rom[:min(len(rom), 0xD3E4)]):
         print(f"  @{m.start():06x}: {m.group().decode('ascii')!r}")
 
 
