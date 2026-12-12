@@ -108,6 +108,8 @@ python tools/set_timer.py -n kHID --query            # 只按某个前缀找
 │   ├── mibeacon.py                    MiBeacon 广播编解码（含自检）
 │   ├── cmd_probe.py                   发原始帧并记录回包（默认只读；破坏性帧需 --destructive）
 │   └── wxapkg_unpack.py               wxapkg 解包器（含 V1MMWX 新格式）
+├── tests/                             离线单元测试（无设备、无 bleak 依赖）
+├── requirements.txt                   仅脚本版需要：bleak>=3,<4
 ├── firmware/
 │   ├── rom_512k.bin                   整机 flash 备份（512 KB）
 │   ├── rom_vendor_firmware.bin        原厂固件切片（0x00000–0x0E000）
@@ -131,6 +133,20 @@ python tools/set_timer.py -n kHID --query            # 只按某个前缀找
     ├── mi-home.zh-CN.md               接入米家：可行性与边界（中文）
     └── mi-home.en.md                  Mi Home: feasibility and boundaries (English)
 ```
+
+---
+
+## 开发与验证
+
+离线单元测试不需要设备，也不需要装 `bleak`（只有真正连蓝牙时才会导入）：
+
+```bash
+python -m unittest discover -s tests -v
+```
+
+CI（`.github/workflows/ci.yml`）会做：`py_compile`、无 bleak 环境下的 `--help` / `--dry-run`、
+用仓库里的固件跑静态分析工具，以及全部单元测试（帧格式、校验规则、镜像哈希、文档链接、
+`phone.html` 的 JS 语法与 id 引用）。
 
 ---
 

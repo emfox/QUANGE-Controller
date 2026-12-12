@@ -118,6 +118,8 @@ Full field descriptions, reply parsing and the init sequence:
 │   ├── mibeacon.py                    MiBeacon broadcast codec (self-tested)
 │   ├── cmd_probe.py                   Send raw frames and log replies (read-only by default)
 │   └── wxapkg_unpack.py              wxapkg unpacker (incl. the V1MMWX format)
+├── tests/                             Offline unit tests (no device, no bleak)
+├── requirements.txt                   Only for the scripts: bleak>=3,<4
 ├── firmware/
 │   ├── rom_512k.bin                   Full flash backup (512 KB)
 │   ├── rom_vendor_firmware.bin        Vendor firmware slice (0x00000–0x0E000)
@@ -141,6 +143,21 @@ Full field descriptions, reply parsing and the init sequence:
     ├── mi-home.zh-CN.md               Mi Home: feasibility and boundaries (Chinese)
     └── mi-home.en.md                  Mi Home: feasibility and boundaries (English)
 ```
+
+---
+
+## Development and verification
+
+The offline test suite needs neither the device nor bleak (bleak is imported only when
+a BLE connection is actually attempted):
+
+```bash
+python -m unittest discover -s tests -v
+```
+
+CI (`.github/workflows/ci.yml`) runs `py_compile`, `--help` / `--dry-run` with no BLE stack
+installed, the static analyzers against the shipped firmware, and the full unit suite
+(frames, validation rules, image hashes, doc links, `phone.html` syntax and id references).
 
 ---
 

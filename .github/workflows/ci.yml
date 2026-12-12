@@ -1,0 +1,48 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  offline:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Byte-compile every tool
+        run: python -m py_compile tools/*.py
+
+      - name: The BLE stack must be absent here
+        run: |
+          python - <<'PY'
+          import importlib.util, sys
+          sys.exit(0 if importlib.util.find_spec("bleak") is None else 1)
+          PY
+
+      - name: Help and dry-run work without bleak
+        run: |
+          python tools/set_timer.py --help > /dev/null
+          python tools/set_timer.py --at 03:00 --dry-run | grep -q "DB 08 08 01 03 00 05"
+          python tools/cmd_probe.py --dry-run | grep -q "DB 01 A4"
+          python tools/ota_dump.py | grep -q "DRY RUN"
+
+      - name: Offline analyzers against the shipped firmware
+        run: |
+          python tools/rom_analyze.py > /dev/null
+          python tools/rom_analyze.py --rom firmware/rom_vendor_firmware.bin > /dev/null
+          python tools/tc32_ram.py --func 0x5064 > /dev/null
+          python tools/mibeacon.py --selftest > /dev/null
+          python tools/wxapkg_unpack.py --selftest > /dev/null
+
+      - name: Unit tests (frames, validation, hashes, docs, phone.html)
+        run: python -m unittest discover -s tests -v

@@ -106,6 +106,8 @@ def timer_frame(items):
     """items: [(hour, minute, duration), ...] -> the complete frame as bytes."""
     body = "".join(f"{h:02X}{m:02X}{d:02X}" for h, m, d in items)
     frame = bytes.fromhex(f"DB0808{len(items):02X}" + body)
+    if len(items) > MAX_ITEMS:
+        raise SystemExit(f"[x] {len(items)} entries: the firmware only has {MAX_ITEMS} slots")
     if len(frame) > 20:
         raise SystemExit(f"[x] {len(items)} entries make a {len(frame)}-byte frame; "
                          f"the documented write limit is 20 bytes")
@@ -154,6 +156,9 @@ def validate(items, force=False):
                              f"The firmware accepts any byte -- use --force to send it.")
     if force:
         log("[!] --force: vendor UI rules (spacing, 23 h window, duration range) skipped")
+
+    if force:
+        return
 
     mins = sorted(h * 60 + m for h, m, _ in items)
     for i, cur in enumerate(mins):
