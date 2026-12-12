@@ -5,11 +5,15 @@ been connected to Mi Home. This document answers three questions: how much proto
 integration needs, whether the category fits, and what the identity gate actually requires.
 
 **Conclusion**: the protocol layer is ours to build, and the business semantics map almost
-one-to-one onto Mi Home's `sterilizer` category. The real barrier is **one cloud-side `(PID, MAC)`
-registration record**, not the frame format.
+one-to-one onto Mi Home's `sterilizer` category. For a "first-party" integration the real barrier
+is **one cloud-side `(PID, MAC)` registration record**, not the frame format — but for personal
+use you do not have to wait for it: §5.1 lists three bypasses that need no authorization at all
+(Bemfa/HassLife virtual devices, hub virtual events, a Mesh relay), at the cost of semantics and
+stability.
 
-> Status: **paused** (2026-11-08). The code and conclusions stay; resume once the identity question
-> has an answer.
+> Status: **official integration paused** (2026-11-08). Re-checked 2026-12: the personal-developer
+> channel is closed and only enterprises can register devices. See §5.1 for paths that need no
+> authorization at all.
 
 ---
 
@@ -144,40 +148,104 @@ keep running in parallel, so the mini program still controls the device if anyth
 
 ## 5. Application channels
 
-**Enterprise group**: the "Become a developer" page says "currently the Xiaomi IoT platform is open
-to enterprise developers only" and "only to companies registered in mainland China", requiring a
-business licence, legal representative and address. One detail is worth asking about:
-"**excluding individual businesses**" appears only in the *service-provider admission rules*;
-**the enterprise-developer registration docs contain no such exclusion**, so whether an individual
-business can register is not explicitly closed.
+**The personal-developer channel is closed.** It opened for internal testing on 2023-12-01 (first
+1,000 places, one module dev board each, five working days for review) and stayed "quota full"
+afterwards; community checks in 2026-03 and 2026-12 both confirm that **only enterprises** can
+register now, and that individual businesses are refused too; the `MiEcosystem` GitHub
+organisation also states that it "no longer accepts applications" and has archived its shared
+code. Waiting for the channel to reopen is a dead end: **there is no personal entrance for
+official device integration.**
 
-**The personal-developer channel** exists: opened for internal testing on 2023-12-01 (first 1,000
-places, one module dev board each, five working days for review), currently marked "internal-testing
-quota full, temporarily closed". Its permissions fit exactly:
+**Enterprise registration** is unchanged: business licence, legal representative, address.
+"Excluding individual businesses" appears only in the service-provider rules, not in the
+enterprise-developer docs, but in practice individuals are turned away anyway — not worth
+incorporating a company for.
 
-| Permission | What it means for us |
-| --- | --- |
-| no product creation; use built-in templates | no PID to apply for |
-| templates include light, switch, socket, **relay/contactor**, curtain motor | relay is the category we need |
-| cannot change template functions | enough: `on` + inching + delay are all there |
-| cannot ship or share | we only need it for ourselves |
-| **can control the device with your own account** | that is the goal |
-| firmware to the device + extension to the **debug build of Mi Home** | ← the key line |
+So "no authorization, do it myself" has to bypass the PID application entirely, via §5.1.
 
-That last row matters: personal developers use the **debug build of Mi Home**, which does not
-consult cloud visibility. So door ① and half of door ② do not exist on this path, and there is no
-launch review or hardware evaluation. What it does not solve is the Mesh certificate chain — only
-standard BLE direct is possible, which matches the direction already chosen.
+### 5.1 Three routes that need no authorization (re-checked 2026-12)
 
-What can be done now: log into iot.mi.com and check whether "apply for personal-developer internal
-testing" is live (the "quota full" note may be stale), and open a ticket asking two things — when
-internal testing reopens and whether there is a waiting list, and whether an individual-business
-licence can register an enterprise group.
+Mi Home already has two usable mechanisms — **third-party account binding** (My → Other platform
+devices) and **hub virtual events** — plus one pure-hardware bypass:
 
-## 6. Three implementation routes
+| Route | Needs | Shows up in Mi Home as | Can do | Main cost |
+| --- | --- | --- | --- | --- |
+| **A. Bemfa virtual device** | Bemfa account + an always-on local host | switch / socket / sensor | on/off, voice, Mi Home automations | third-party public cloud; switch semantics only; may become paid |
+| **B. HassLife** | Home Assistant + HassLife account (5 devices free) | switch / light / sensor etc. | same, and any HA entity can be synced | also a third-party cloud relay |
+| **C. Hub virtual event** | Xiaomi Smart Home Hub + HA | a virtual event (not a device) | Mi Home manual control/automation → trigger HA → BLE | specific hub required; one-way (Mi Home → device) |
+| **D. Mesh relay bypass** | Mi Home BLE Mesh dry-contact relay + a BLE Mesh gateway | switch / relay | on/off, timers, scenes, voice | wiring; no state, battery or logs |
+
+**A / B** (software only; the only code you write is a local bridge):
+
+```
+XiaoAI / Mi Home app → Mi cloud → Bemfa (or HassLife) → MQTT/TCP → local bridge → BLE → holder
+```
+
+Bemfa is the lightest: create a topic in its console — **the last three characters pick the Mi
+Home category** (`001` socket, `002` light, `003` fan, `004` sensor, `005` air conditioner,
+`006` switch, `009` curtain) — then in Mi Home go to My → Other platform devices → Add → 巴法 and
+log in with the Bemfa account; the device syncs automatically. Switch devices only exchange
+`on` / `off`, which map exactly onto `DB 02 04 01` / `DB 02 04 00`; a second `004` topic can
+carry "sterilizing/idle, battery" in the temperature/humidity/switch fields so Mi Home shows
+state (the field semantics are borrowed; the names are yours). Costs: every command crosses the
+public cloud, the free tier has no SLA, the device models are limited, and Mi Home caches device
+names.
+
+HassLife is the same idea for Home Assistant: install the HACS integration, bind a
+`hass.blear.cn` account, and add HassLife under Mi Home → Other platform devices (5 devices
+free). It adds an HA layer, but keeps this repo's BLE scripts and log archive local and makes it
+easy to switch the upstream later.
+
+**C** (local-first, no third-party cloud):
+
+```
+Mi Home manual control / automation → hub virtual event → HA (the official Xiaomi Home
+integration sees hub virtual events) → BLE
+```
+
+It needs a **Xiaomi Smart Home Hub** with "automation geek edition"; not every hub exposes
+custom virtual events (the second-generation all-in-one gateway does not). No third-party cloud,
+but it is one-way: device state never gets back to Mi Home, and the geek-edition web console
+(`http://<hub IP>:8086`) is an unpublished interface used by community tools — a firmware update
+can break it.
+
+**D is the only cloud-free route**: a Mi Home BLE Mesh dry-contact relay (for example the
+Zhiqui 4-gang Mesh 2.0 `DIY-DC04`: 5 V / DC 7–32 V input, 10 A dry contact, a few dozen yuan)
+or a GY-BT8 button module, wired across the original button or into the 5 V rail. Mi Home sees a
+switch/relay. A dry contact across the button can emulate the "double-press forces a run"; in
+series with the supply it can only cut power (and a USB-powered unit loses its clock on power
+loss — not recommended). The GY-BT8 trick is already used by hobbyists to get home-made devices
+into Mi Home: the module ships as a Mi-certified "V5 two-button switch", so an MCU only has to
+emulate button pulses to fire Mi Home automations — no developer credentials involved.
+
+**Dead ends, so nobody repeats them:**
+
+- **Personal developer**: closed; enterprises only (above).
+- **Matter**: Mi Home China 11.9.705 has no Matter add entry; the Play build 11.10.702 can
+  discover a device over mDNS and even scan the code, but the cloud `MatterBindApi` returns 404
+  and binding stalls (measured 2026-12). A DIY Matter bridge (matterbridge / ESPHome) cannot
+  enter Mi Home — only Apple / Google / Alexa / HA.
+- **Borrowing a PID / Mesh certificates**: Mesh is one certificate per chip; BLE direct needs a
+  cloud `(PID, MAC)` record that individuals cannot obtain.
+- **Blinker (点灯科技)**: its XiaoAI channel was shut down on 2025-07-01; DIY devices can no
+  longer join.
+- **XiaoAI custom skill**: individuals can register on the XiaoAI platform, but a skill is only a
+  voice entry point — it needs a public HTTPS server and review, and never becomes a device in
+  Mi Home.
+
+Sources: [Bemfa XiaoAI integration](https://cloud.bemfa.com/docs/src/speaker_mi.html),
+[HassLife](https://github.com/Blear/HassLife),
+[Zhiqui 4-gang relay product page](https://home.mi.com/views/introduction.html?region=cn&pdid=31278&model=aizbot.switch.zqkg4),
+[GY-BT8 DIY switch project](https://oshwhub.com/abershao/mi-jia-1-jian-jin-ji-an-niu),
+[Matter's state in China](https://post.smzdm.com/p/ak8o5rr4/),
+[Rinnai water heater → Mi Home write-up (2026-12)](https://global.v2ex.co/t/1262361),
+[personal developer closed (2026-03)](https://global.v2ex.co/t/1196204).
+
+## 6. Four implementation routes
 
 | Route | Approach | Firmware change | Keeps | Cost |
 | --- | --- | --- | --- | --- |
+| **software bypass** | leave the board alone: Bemfa / HassLife virtual switch + a local BLE bridge | **0 lines** | a Mi Home switch/sensor plus every script in this repo | third-party cloud; one always-on host |
 | **bridge** | leave the board alone, add a Mi Home relay to drive the load | **0 lines** | Mi Home gets on/off + inching only | wiring; two power supplies; the mini program keeps working |
 | **replace the board** | remove the OEM MCU, drive the load from a Mi Home module | **0 lines** | full Mi Home, loses logs and local schedule | irreversible |
 | **write the firmware** | run the Xiaomi SDK on TLSR8258, implement the `sterilizer` model | business layer rewritten | full control | needs PID + auth library |
@@ -259,3 +327,8 @@ Item 3 is the real work: AES-128, CCM, P-256 point multiplication, SHA-256 and H
 - whether the advertising length constant `27` is set only at `0x47FE`, or elsewhere too;
 - to verify the broadcast on hardware, one scan-response capture with nRF Connect settles it, with
   no code change.
+- in the §5.1 routes, whether a device synced from a third-party platform can be used as a Mi Home
+  automation **trigger** (not just as an action) is reported inconsistently; worth one experiment
+  each;
+- Bemfa / HassLife pricing and stability keep changing (2026 already showed signs of charging), so
+  check the current terms before building on them.
