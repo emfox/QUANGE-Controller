@@ -49,3 +49,34 @@
   **未包含在本仓库**；请按复现文档自行获取（SHA-256
   `f0235125e3a7a66d6b9ec556db5d8ec2451f6d50e626b8fef080d200a08238f2`）。
 - 镜像里可能含有设备唯一信息（MAC、校准值）。公开分享前请自行评估。
+
+---
+
+## English summary
+
+This directory holds the flash image exported on 2026-11-08 from a personally owned
+QUANGE WY020702 (MAC `1C:45:C2:00:9B:B6`, firmware version string `000014`), by
+OTA-flashing the third-party `BLE-Hacker.bin`, reading the whole flash with `0xD4`,
+then switching back with `0xD7`. The device was verified afterwards (schedule,
+state, battery and log all normal).
+
+| File | Size | SHA-256 |
+| --- | --- | --- |
+| `rom_512k.bin` | 524,288 B | `ae711549b42f2c1598df7edaf4bf61a8f8aaad96163cfb263afd4ffc2475d096` |
+| `rom_vendor_firmware.bin` | 57,344 B | `79fa1730ec9f817319ae4414b0c0b91a3f8ea3ca46d0b40e8b304c1b7b468669` |
+
+Layout: vendor firmware `0x00000–0x0D3E4` (the `0x18` header length confirms it),
+the debug firmware `BLE-Hacker.bin` at `0x20000–0x29AE4`, the 200-slot run-log table
+at `0x40000–0x4063F` (plus a 1-byte `01` terminator at `0x40640`), configuration
+scalars at `0x41000` / `0x42000` / `0x45000` / `0x46000`, the reversed MAC and
+calibration at `0x76000`/`0x77000`, and `0xFF` elsewhere.
+
+**`rom_512k.bin` is not a clean vendor image** — it contains one successful
+debug-firmware write. For vendor firmware use `rom_vendor_firmware.bin`; that region
+was untouched during the export and is confirmed by the dual-slot layout comparison.
+
+Vendor firmware is copyright its owner, is **not** covered by this project's MIT
+licence, and must not be redistributed commercially or ported to other products.
+`BLE-Hacker.bin` is not shipped here; fetch it yourself (SHA-256
+`f0235125e3a7a66d6b9ec556db5d8ec2451f6d50e626b8fef080d200a08238f2`). The images may
+contain device-unique data (MAC, RF calibration) — review before publishing.

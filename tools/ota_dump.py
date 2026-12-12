@@ -24,6 +24,8 @@ def _bleak():
 
 FW_LEN = 39652          # BLE-Hacker.bin, built for TLSR8258 (docs/ota-dump 2.1)
 FW_MAGIC_AT = 8         # "KNLT" lands at flash 0x20008
+# SHA-256 of the exact BLE-Hacker.bin the docs were verified with (firmware/README).
+FW_SHA256 = "f0235125e3a7a66d6b9ec556db5d8ec2451f6d50e626b8fef080d200a08238f2"
 
 # Override with --target-mac; this is the MAC of the test unit in the docs.
 TARGET = "1C:45:C2:00:9B:B6"
@@ -313,6 +315,9 @@ async def main():
         if fw[FW_MAGIC_AT:FW_MAGIC_AT + 4] != b"KNLT":
             problems.append(f"magic at +{FW_MAGIC_AT} is {fw[FW_MAGIC_AT:FW_MAGIC_AT+4]!r}, "
                             f"expected b'KNLT'")
+        if fw_sha != FW_SHA256:
+            problems.append(f"sha256 {fw_sha} does not match the verified build "
+                            f"{FW_SHA256}")
         if problems and not a.force_firmware:
             raise SystemExit("ERROR: firmware does not look like BLE-Hacker.bin for "
                              "TLSR8258: " + "; ".join(problems) +

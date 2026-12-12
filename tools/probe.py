@@ -3,10 +3,12 @@
 """
 probe.py - read-only device survey for the QUANGE WY020702 toothbrush holder
 
-Answers the two open questions from the handoff (section 9, items 1 and 2):
-    1. Does the device expose a Telink OTA service?  -> decides whether a
-       no-disassembly firmware dump is even possible
-    2. What does the whole GATT tree look like       -> confirms 00FB/1001/1002
+Answers two questions from the early survey (both settled since, see docs):
+    1. Does the device expose a Telink OTA service?  -> yes, see docs/ota-dump
+    2. What does the whole GATT tree look like       -> 00FB/1001/1002, no HID
+
+Kept as a read-only diagnostic: it re-checks the GATT tree after a firmware
+change or on a second unit.
 
 Truly read-only: it never writes to a GATT characteristic. The only writes are
 the CCCD subscriptions performed by the BLE stack itself. Use

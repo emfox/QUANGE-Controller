@@ -197,6 +197,10 @@ Success looks like:
 hacker device: C0:D4:B2:05:F8:34  name='BLE_05F834'  rssi=-74
 ```
 
+Before writing anything the script checks the size (39,652 B), the `KNLT` magic at
+`+8` and the sha256 of `BLE-Hacker.bin` (`f0235125…`); any mismatch aborts the flash
+(`--force-firmware` overrides).
+
 **Write down the new MAC** — `dump` and `restore` need it.
 If no `BLE_xxxxxx` appears, **do not blindly retry**; see §8.
 

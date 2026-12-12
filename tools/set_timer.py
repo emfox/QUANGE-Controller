@@ -156,8 +156,6 @@ def validate(items, force=False):
                              f"The firmware accepts any byte -- use --force to send it.")
     if force:
         log("[!] --force: vendor UI rules (spacing, 23 h window, duration range) skipped")
-
-    if force:
         return
 
     mins = sorted(h * 60 + m for h, m, _ in items)

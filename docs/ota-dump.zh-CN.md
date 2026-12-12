@@ -197,6 +197,9 @@ python ota_dump.py --firmware ./BLE-Hacker.bin --commit \
 hacker device: C0:D4:B2:05:F8:34  name='BLE_05F834'  rssi=-74
 ```
 
+脚本在写之前会校验 `BLE-Hacker.bin` 的大小（39,652 B）、`+8` 处 `KNLT` 魔数和
+sha256（`f0235125…`）；任何一项不符都会拒绝刷写（`--force-firmware` 可强制覆盖）。
+
 **把这行里的新 MAC 记下来**，后面 dump / restore 要用。
 若没有出现 `BLE_xxxxxx`，**不要盲目重试**，先看 §8。
 
