@@ -53,9 +53,10 @@ Frame formats:
 import argparse
 import asyncio
 import os
+import re
 import sys
 import time
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 
 import blectx as bx
 
@@ -75,6 +76,24 @@ def log(msg):
 
 LOG_Q = None  # asyncio.Queue holding raw BD0805/BD0806 payloads as they arrive
 
+# The device judges HH:MM in its own local time, which the protocol measurements
+# pin to UTC+8 (protocol doc 3.2). Reply timestamps are unix seconds, so they are
+# rendered in that zone by default instead of the host's -- otherwise a user
+# outside CST sees a next-run that disagrees with the schedule table.
+DEVICE_TZ = timezone(timedelta(hours=8))
+
+
+def fmt_ts(ts: int) -> str:
+    return datetime.fromtimestamp(ts, DEVICE_TZ).strftime("%Y-%m-%d %H:%M:%S")
+
+
+def parse_device_tz(spec: str):
+    m = re.fullmatch(r"([+-])(\d{1,2}):?(\d{2})", spec.strip())
+    if not m:
+        raise argparse.ArgumentTypeError("expected an offset like +08:00")
+    sign = 1 if m.group(1) == "+" else -1
+    return timezone(sign * timedelta(hours=int(m.group(2)), minutes=int(m.group(3))))
+
 
 # ---------------- frame construction ----------------
 
@@ -84,13 +103,31 @@ MAX_ITEMS = 4
 
 
 def timer_frame(items):
-    """items: [(hour, minute, duration), ...] -> the complete frame as bytes"""
-    body = "".join(f"{h:02X}{m:02X}0{d}" for h, m, d in items)
-    frame = f"DB0808{len(items):02X}" + body
-    return bytes.fromhex(frame)
+    """items: [(hour, minute, duration), ...] -> the complete frame as bytes."""
+    body = "".join(f"{h:02X}{m:02X}{d:02X}" for h, m, d in items)
+    frame = bytes.fromhex(f"DB0808{len(items):02X}" + body)
+    if len(frame) > 20:
+        raise SystemExit(f"[x] {len(items)} entries make a {len(frame)}-byte frame; "
+                         f"the documented write limit is 20 bytes")
+    return frame
 
 
-def validate(items):
+def parse_list_frame(b: bytes):
+    """Decode a BD0D07/BD0D08 schedule table into [(h, m, d), ...]."""
+    s = bytes(b).hex().upper()
+    body = s[6:]
+    out = []
+    for i in range(0, len(body) - 5, 6):
+        c = body[i:i + 6]
+        h, m, d = int(c[0:2], 16), int(c[2:4], 16), int(c[4:6], 16)
+        if h == 0xFF or m == 0xFF:
+            continue
+        if 0 <= h < 24 and 0 <= m < 60:
+            out.append((h, m, d))
+    return out
+
+
+def validate(items, force=False):
     """Front-end validation matching phone.html and the mini program's addtime page.
 
     The vendor checks "gap of +/-59 minutes", i.e. 59 minutes or more passes (it is
@@ -105,8 +142,18 @@ def validate(items):
     if not items:
         raise SystemExit("[x] At least one schedule is required")
     if len(items) > MAX_ITEMS:
-        log(f"[!] {len(items)} entries given: the firmware keeps only the first {MAX_ITEMS} "
-            f"and silently drops the rest (measured, no error returned)")
+        raise SystemExit(f"[x] {len(items)} entries given: the firmware keeps only the "
+                         f"first {MAX_ITEMS} and silently drops the rest. Truncate first.")
+    for h, m, d in items:
+        if not (0 <= h <= 23 and 0 <= m <= 59):
+            raise SystemExit(f"[x] Invalid time {h:02d}:{m:02d}")
+        if not (0 <= d <= 255):
+            raise SystemExit(f"[x] Duration byte must fit in one byte, got {d}")
+        if d not in (3, 4, 5, 6) and not force:
+            raise SystemExit(f"[x] Duration {d} min: the vendor app only offers 3/4/5/6. "
+                             f"The firmware accepts any byte -- use --force to send it.")
+    if force:
+        log("[!] --force: vendor UI rules (spacing, 23 h window, duration range) skipped")
 
     mins = sorted(h * 60 + m for h, m, _ in items)
     for i, cur in enumerate(mins):
@@ -121,8 +168,8 @@ def validate(items):
                          "(vendor UI rule, not a firmware limit; --force overrides)")
 
 
-def parse_at(spec):
-    """'03:00=5,15:30=4' -> [(3,0,5),(15,30,4)]"""
+def parse_at(spec, default_dur=5):
+    """'03:00=5,15:30=4' -> [(3,0,5),(15,30,4)]; bare times use `default_dur`."""
     out = []
     for part in spec.split(","):
         part = part.strip()
@@ -131,13 +178,17 @@ def parse_at(spec):
         if "=" in part:
             hhmm, dur = part.split("=", 1)
         else:
-            hhmm, dur = part, "5"
-        hh, mm = hhmm.split(":")
-        h, m, d = int(hh), int(mm), int(dur)
+            hhmm, dur = part, str(default_dur)
+        try:
+            hh, mm = hhmm.split(":")
+            h, m, d = int(hh), int(mm), int(dur)
+        except ValueError:
+            raise SystemExit(f"[x] Cannot parse schedule entry {part!r}; "
+                             f"use HH:MM or HH:MM=DURATION")
         if not (0 <= h <= 23 and 0 <= m <= 59):
             raise SystemExit(f"[x] Invalid time: {hhmm}")
-        if d not in (3, 4, 5, 6):
-            raise SystemExit(f"[x] Duration must be 3/4/5/6 minutes, got {d}")
+        if not (0 <= d <= 255):
+            raise SystemExit(f"[x] Invalid duration: {dur}")
         out.append((h, m, d))
     if not out:
         raise SystemExit("[x] No schedule entries parsed")
@@ -207,7 +258,7 @@ async def read_logs(client, target, wait=3.0, limit=20, drain=False):
         ack = bytes.fromhex("DB060601" + tsh)
         await client.write_gatt_char(target, ack, response=False)
         log(f"[TX] ack {tsh}")
-        await asyncio.sleep(0.4)
+        await asyncio.sleep(0.6)   # docs: >= 0.5 s between adjacent frames
 
     log(f"[*] {len(rows)} records read in total")
     LOG_Q = None
@@ -215,8 +266,6 @@ async def read_logs(client, target, wait=3.0, limit=20, drain=False):
 
 
 async def run(a):
-    os.makedirs(LOGDIR, exist_ok=True)
-
     # Build the frames first. The list query has to replay the mini program's
     # initialisation order, because DB0107 alone gets no reply.
     if a.start:
@@ -239,13 +288,16 @@ async def run(a):
     elif a.logs or a.logs_all:
         todo = []
     else:
-        items = parse_at(a.at)
-        if a.force:
-            log("[!] --force: front-end validation skipped")
-        else:
-            validate(items)
-        todo = [(timer_frame(items),
-                 "set schedules " + ", ".join(f"{h:02d}:{m:02d}/{d}min" for h, m, d in items))]
+        items = parse_at(a.at, a.dur)
+        validate(items, a.force)
+        todo = [(status_frame(), "time sync (warm-up)"),
+                (timer_frame(items),
+                 "set schedules " + ", ".join(f"{h:02d}:{m:02d}/{d}min" for h, m, d in items)),
+                # A write may go unacknowledged (protocol 8.2), so the only proof
+                # is a read-back. DB 01 07 only answers after 04 02 -> 01 05 -> 01 07.
+                (status_frame(), "time sync before read-back"),
+                (bytes.fromhex("DB0105"), "log query (read-back prerequisite)"),
+                (bytes.fromhex("DB0107"), "read back schedule")]
 
     for f, d in todo:
         log(f"=== {d} ===")
@@ -255,27 +307,33 @@ async def run(a):
         log("    (dry-run, nothing sent)")
         return 0
 
+    os.makedirs(LOGDIR, exist_ok=True)
     global _fh
     _fh = open(os.path.join(LOGDIR, f"settimer_{STAMP}.log"), "a", encoding="utf-8")
     log(f"=== session @ {datetime.now():%Y-%m-%d %H:%M:%S} ===")
 
     got = []
+    lists = []          # BD0D07 read-backs, for the --at verification
 
     def on_notify(ch, data):
         line = f"[reply] {bx.short_uuid(ch.uuid)} <- {bx.hexs(data)}"
         got.append((bx.short_uuid(ch.uuid), bytes(data)))
         log(line)
         h = bytes(data).hex().upper()
+        if h.startswith("BD0D07"):
+            lists.append(parse_list_frame(bytes(data)))
         if LOG_Q is not None and (h.startswith("BD0805") or h.startswith("BD0806")):
             LOG_Q.put_nowait(bytes(data))
         _decode(bytes(data))
 
-    client = await bx.connect(a.name, a.address, a.scan_time, a.connect_timeout,
-                              on_disconnect=lambda _: log("[!] Device disconnected"))
-    if client is None:
-        return 1
-
+    client = None
     try:
+        client = await bx.connect(a.name, a.address, a.scan_time, a.connect_timeout,
+                                  on_disconnect=lambda _: log("[!] Device disconnected"),
+                                  allow_service_fallback=a.allow_service_fallback)
+        if client is None:
+            return 1
+
         for c in bx.notifiable(client):
             try:
                 await client.start_notify(c, on_notify)
@@ -300,18 +358,33 @@ async def run(a):
         log(f"[*] Waiting {a.listen:.0f}s for replies ...")
         await asyncio.sleep(a.listen)
 
-        if not got:
+        if a.at:
+            # Whole-table writes may not be acknowledged; the device's own copy is
+            # the only evidence. Never report success without it.
+            if not lists:
+                log("[x] No BD0D07 read-back arrived: the write cannot be confirmed.")
+                log("    Re-run --list after a few seconds to check.")
+                return 3
+            if lists[-1] == items:
+                log(f"[*] Read-back verified: {len(items)} entries match the device.")
+            else:
+                log(f"[x] Read-back mismatch: wrote {items}, device holds {lists[-1]}")
+                return 3
+        elif not got and not (a.logs or a.logs_all):
             log("[!] No replies at all. Either replies arrive on 1001 (subscription "
-                "refused), or this command simply does not answer.")
-            log("    Tip: if you just sent --at, wait a few seconds and run --query again.")
+                "refused), or this command does not answer.")
+            log("    Tip: if you just sent --start/--stop, that may be normal.")
+            return 3
+        return 0
     finally:
-        try:
-            await client.disconnect()
-        except Exception:
-            pass
-
-    _fh.close()
-    return 0
+        if client is not None:
+            try:
+                await client.disconnect()
+            except Exception:
+                pass
+        if _fh is not None:
+            _fh.close()
+            _fh = None
 
 
 def _decode(b: bytes):
@@ -332,26 +405,23 @@ def _decode(b: bytes):
                 # Idle: sub(18,26) is the next run as a unix timestamp.
                 # Only the idle reply carries this field; reading it mid-cycle
                 # yields garbage (often a 1970 date).
-                if len(s) >= 26:
+                if pre == "BD0E02" and len(s) >= 34:
                     nxt = int(s[18:26], 16)
                     if nxt > 1600000000:
-                        log(f"    -> next run: {datetime.fromtimestamp(nxt):%Y-%m-%d %H:%M:%S}")
+                        log(f"    -> next run: {fmt_ts(nxt)} (device time, UTC+8)")
                     else:
                         log(f"    -> next run field=0x{s[18:26]} (unset or expired)")
                 else:
-                    log(f"    -> reply too short ({len(s)//2} bytes), next run field absent")
+                    log(f"    -> no next-run field in {pre} ({len(s)//2} bytes; "
+                        f"only the 14-byte BD0E02 carries it)")
         elif pre in ("BD0D07", "BD0D08"):
-            body = s[6:]
-            items = []
-            for i in range(0, len(body) - 5, 6):
-                c = body[i:i + 6]
-                h, m, d = int(c[0:2], 16), int(c[2:4], 16), int(c[4:6], 16)
-                if h == 0xFF or m == 0xFF:
-                    continue
-                if 0 <= h < 24 and 0 <= m < 60 and 1 <= d <= 6:
-                    items.append((h, m, d))
+            items = parse_list_frame(b)
             pretty = ", ".join(f"{h:02d}:{m:02d} / {d}min" for h, m, d in items) or "empty"
             log(f"    -> schedule table ({len(items)} entries): {pretty}")
+            odd = [(h, m, d) for h, m, d in items if d not in (3, 4, 5, 6)]
+            if odd:
+                log("    -> note: duration outside 3-6 min (firmware accepts it): "
+                    + ", ".join(f"{h:02d}:{m:02d}={d}" for h, m, d in odd))
         elif pre in ("BD0805", "BD0806"):
             log("    -> sterilization log record")
         elif pre == "BD06A2":
@@ -376,44 +446,51 @@ def _decode(b: bytes):
 
 
 def cli():
-    ap = argparse.ArgumentParser()
+    global DEVICE_TZ
+    ap = argparse.ArgumentParser(
+        epilog="Device timestamps are shown in the device's own timezone (default "
+               "+08:00); schedules are judged by the device in that zone too.")
     ap.add_argument("-n", "--name", default=bx.DEFAULT_NAME_SPEC,
                     help="advertising name prefix; separate alternatives with | "
                          "(defaults to QUANGE / Hi- / kHID, same as phone.html)")
     ap.add_argument("-a", "--address", default=None,
                     help="connect by MAC, skipping name matching")
-    ap.add_argument("--at", default=None, help='e.g. 03:00 or "03:00=5,15:30=4"')
-    ap.add_argument("--dur", type=int, default=5, help="duration in minutes: 3/4/5/6")
-    ap.add_argument("--start", action="store_true",
-                    help="start sterilizing now (channel check)")
-    ap.add_argument("--stop", action="store_true", help="stop")
-    ap.add_argument("--query", action="store_true", help="query state")
-    ap.add_argument("--version", action="store_true",
-                    help="read firmware version (DB 01 A4 -> BD 06 A2)")
-    ap.add_argument("--list", action="store_true", help="read the schedule table")
-    ap.add_argument("--logs", action="store_true",
-                    help="read the next 20 unread log records (ACK consumes them, so "
-                         "already-read records never come back)")
-    ap.add_argument("--logs-all", action="store_true",
-                    help="drain the unread log queue until the device reports it is empty")
+    ap.add_argument("--dur", type=int, default=5,
+                    help="default duration in minutes for entries without =N")
     ap.add_argument("--listen", type=float, default=6.0,
                     help="seconds to wait for replies")
     ap.add_argument("--scan-time", type=float, default=8.0,
                     help="scan duration in seconds")
     ap.add_argument("--connect-timeout", type=float, default=25.0,
                     help="connection timeout in seconds")
+    ap.add_argument("--device-tz", type=parse_device_tz, default=DEVICE_TZ,
+                    help="device timezone for rendering timestamps (default +08:00)")
     ap.add_argument("--dry-run", action="store_true",
-                    help="print frames without connecting")
+                    help="print frames without connecting or touching the filesystem")
     ap.add_argument("--force", action="store_true",
-                    help="skip front-end validation, to probe firmware limits")
-    args = ap.parse_args()
+                    help="skip the vendor UI rules (spacing, 23 h window, duration "
+                         "range) to probe firmware limits")
+    ap.add_argument("--allow-service-fallback", action="store_true",
+                    help="also match on the advertised 0x1812/0x180F services; off by "
+                         "default because both are generic (HID, battery)")
 
-    if args.at and "=" not in args.at:
-        args.at = f"{args.at}={args.dur}"
-    if not (args.at or args.start or args.stop or args.query or args.version
-            or args.list or args.logs or args.logs_all):
-        ap.print_help()
-        return 2
+    act = ap.add_mutually_exclusive_group(required=True)
+    act.add_argument("--at", default=None, help='e.g. 03:00 or "03:00=5,15:30=4"')
+    act.add_argument("--start", action="store_true",
+                     help="start sterilizing now (channel check)")
+    act.add_argument("--stop", action="store_true", help="stop")
+    act.add_argument("--query", action="store_true", help="query state")
+    act.add_argument("--version", action="store_true",
+                     help="read firmware version (DB 01 A4 -> BD 06 A2)")
+    act.add_argument("--list", action="store_true", help="read the schedule table")
+    act.add_argument("--logs", action="store_true",
+                     help="read the next 20 unread log records (ACK consumes them, so "
+                          "already-read records never come back)")
+    act.add_argument("--logs-all", action="store_true",
+                     help="drain the unread log queue until the device reports it is empty")
+    args = ap.parse_args()
+    DEVICE_TZ = args.device_tz
+
     try:
         return asyncio.run(run(args))
     except KeyboardInterrupt:
