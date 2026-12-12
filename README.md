@@ -35,14 +35,15 @@
 ### 脚本版
 
 ```bash
-pip install bleak
+# 需要 Python 3.10+（bleak 3.x 的要求）
+pip install "bleak>=3,<4"
 
 python tools/set_timer.py --at 03:00 --dur 5        # 每天 03:00 消杀 5 分钟
 python tools/set_timer.py --at "07:00=4,22:00=5"    # 一天两次
 python tools/set_timer.py --query                   # 查状态与下次杀菌时间
 python tools/set_timer.py --start                   # 立即消杀一次
 python tools/set_timer.py --list                    # 读取设备上的定时列表
-python tools/set_timer.py --logs                    # 读取消杀记录（只读，一次性）
+python tools/set_timer.py --logs                    # 读取消杀记录（一次性：ACK 会消费队列，先留档）
 python tools/set_timer.py --logs-all                # 一直读到队列为空
 python tools/set_timer.py --version                 # 读固件版本
 python tools/set_timer.py --stop                    # 立即停止
@@ -99,7 +100,7 @@ python tools/set_timer.py -n kHID --query            # 只按某个前缀找
 │   ├── tc32_disasm.py                 TC32 反汇编与调用图（只读）
 │   ├── tc32_ram.py                    RAM/IO 访问矩阵（常量传播，只读）
 │   ├── mibeacon.py                    MiBeacon 广播编解码（含自检）
-│   ├── cmd_probe.py                   发原始帧并记录回包（用于验证未知命令）
+│   ├── cmd_probe.py                   发原始帧并记录回包（默认只读；破坏性帧需 --destructive）
 │   └── wxapkg_unpack.py               wxapkg 解包器（含 V1MMWX 新格式）
 ├── firmware/
 │   ├── rom_512k.bin                   整机 flash 备份（512 KB）
@@ -217,7 +218,8 @@ python tools/set_timer.py -n kHID --query            # 只按某个前缀找
   连接时会用 `DB 04 02` 自动对时，之后写入的记录都是真实时间；
   这类记录多来自改造 USB 常供电之前、或拔电重启后尚未对时的时段，且因为日志是待同步队列，
   会一直积压到被读取为止。导出文件里的「原始值」保留设备原始字段，可用于追溯。
-  脚本 `--logs` / `--logs-all` 仍是纯文本输出，需要留档请自行重定向到文件；
+  脚本 `--logs` / `--logs-all` 是纯文本输出，但每次会话都会另存一份到
+  `tools/logs/settimer_*.log`（git 忽略），需要长期留档仍建议自己再重定向一份；
 - **设备名改不了**：`get_device_config` / `update_device_config` 都是云端接口，
   名字只存服务器和手机本地，**从来没写进设备**。服务器下线后无法修改；
 - **固件升级已不可用**：小程序里的 OTA 实现完整（Telink 标准 OTA + CRC16 分包），

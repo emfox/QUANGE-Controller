@@ -187,7 +187,7 @@ Of 1,688 literal references: RAM `0x84xxxx` 867, IO registers 384, code/constant
    one-instruction accessors of the `0x843C0C` struct; `0x7484` is a bit RMW on analog registers.
   The same round identified that struct as the **timer / low-power scheduling block**
   (`+0x28` = next timer deadline, `+0x34` -> timer compare register, `+0x14`/`+0x18` = two
-  durations in milliseconds) — see §13.
+  durations in milliseconds) — see the [firmware code map](firmware-code-map.en.md) §13.
 6. `0x800740` used by 40 functions: much of the logic is tick-based soft timing, consistent with the
    two time bases observed in the log records.
 

@@ -374,7 +374,9 @@ There is also `delDevice`, which merely calls `wx.clearStorage()` and closes Blu
 local, it never touches the device.
 
 > In other words: unbinding does not lock you out — any BLE host can still control the device.
-> Conversely, `DB01A0` may wipe the schedule, but you can simply write it again.
+> Conversely, `DB01A0` is **not a "reset" but a factory reset**: it erases the log table, config
+> and queue index and resets the schedule to 08:00 / 20:00 (protocol doc §3.6, §8.7).
+> The damage cannot be undone — do not send it casually.
 
 ---
 
@@ -636,7 +638,7 @@ the **complete** set of things the vendor app could do:
 | Capability | Command | Implemented here | Notes |
 | --- | --- | --- | --- |
 | Time sync | `DB 04 02` + unix seconds (4B) | ✅ | Sent on every connection; prerequisite for everything |
-| Query state | `DB 04 02` + timestamp | ⚠️ | Should reply `BD 0B 02` / `BD 0E 02`, but **this firmware never answers**; the schedule is still readable via `DB 01 07`, and battery via the standard `2A19` |
+| Query state | `DB 04 02` + timestamp | ✅ | Replies `BD 0B 02` / `BD 0E 02`. **Subscribe to `1002` before sending** or the reply is dropped and never cached (protocol §3.2); the schedule is also readable via `DB 01 07`, battery via the standard `2A19` |
 | Start | `DB 02 04 01` | ✅ | |
 | Stop | `DB 02 04 00` | ✅ | |
 | Read schedules | `DB 01 07` | ✅ | Replies `BD 0D 07` |
@@ -645,7 +647,7 @@ the **complete** set of things the vendor app could do:
 | Read log | `DB 01 05` | ✅ | Streams `BD 08 05`/`BD 08 06` |
 | Log ACK | `DB 06 06 01` + timestamp | ✅ | Device won't send the next record without it |
 | Read firmware version | `DB 01 A4` | ✅ | Replies `BD 06 A2` |
-| Device reset | `DB 01 A0` | ⚠️ **not implemented, and shouldn't be** | Sent on unbind; may wipe the schedule |
+| Factory reset | `DB 01 A0` | ⚠️ **not implemented, and shouldn't be** | Sent on unbind; **erases log/config/queue index and resets the schedule to 08:00 / 20:00**, irreversibly (protocol §3.6, §8.7) |
 | Low battery warning | (device pushes `BD 05 A1`) | ⚠️ unhandled | Vendor app blocks start and asks for a battery change |
 | Firmware update | OTA channel + Telink protocol | ❌ | Backend is gone, see §5.1 |
 | Rename device | cloud endpoint, **never touches the device** | ❌ | Backend gone, see §3.7 |

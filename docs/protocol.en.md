@@ -154,8 +154,8 @@ DB | CMD | SUB | [LEN] | [DATA...]
 | **Query battery** | **`DB 00 03`** | `BD 02 03 <percent> 19` (measured `64 19` = 100%) |
 | **Read serial block** | **`DB 00 09`** | `BD 10 09` + 16 bytes (flash `0x43000`) |
 | Version | `DB 01 A4` | `BD 06 A2` + version field (parsed as `14`, see note below) |
-| Device info queries | `DB 01 A0` / `A2` / `A3` / `A5` / `A6` | see §3.5 (measured 2026-11-08) |
-| Device reset (old label, **not reproduced**) | `DB 01 A0` | replied `BD 01 A0 00`, device did not reset — see §3.5 |
+| Device info queries | `DB 01 A2` / `A5` / `A6` | see §3.5 (measured 2026-11-08) |
+| **Factory reset (destructive, deliberately not implemented)** | `DB 01 A0` | `BD 01 A0 00`; erases the log table, config and queue index and resets the schedule to 08:00 / 20:00 — see §3.6 and §8.7 |
 | Log acknowledgement | `DB 06 06 01` + 4-byte timestamp | — |
 | OTA chunks | `01 FF` / `02 FF ...` | — |
 
@@ -323,8 +323,9 @@ The dispatcher sits at `0x5064` and disables interrupts on entry (clears IRQMODE
 Replies are built in a fixed buffer at `0x844ACC`: `[0]=0xBD`, `[1]=length`, `[2]=cmd` copied
 verbatim, `[3..]` payload. So **the second reply byte is a length and the third is the command**.
 
-`LEN` is not consistent across commands: `07` uses `1+12` (cmd byte + 12-byte table), `05` uses `8`
-(cmd byte + 7 bytes), `A3` uses `1+16`. **Do not validate with it** — parse by command byte.
+`LEN` is inconsistent across commands and does not equal `frame[1]`: `BD 0D 07` is 13 (12-byte
+table + a 1-byte clock tail), `BD 08 05` is 8, `BD 11 A3` is 17. **Do not validate with it** —
+parse by command byte.
 
 | `frame[2]` | Handler | Behaviour | Reply |
 | --- | --- | --- | --- |
@@ -437,15 +438,17 @@ While sterilizing, remaining seconds = `sub(8,12) - sub(12,16)`
 >
 > Remaining = `sub(8,12) - sub(12,16)`. Good for a progress display; **never a timestamp**.
 
-> **Why you cannot blindly read `18..26`:**
+> **`18..26` exists only in the 14-byte `BD0E02`:**
 >
-> Only the **idle** reply (state `00`) carries the `18..26` next-run timestamp. When the state
-> is `01` (sterilizing) that segment is absent, and reading `sub(18,26)` yields something like
-> `0005EEC0`, which converts to 1970.
+> State-class replies come in two lengths. `BD0E02` is 14 bytes (`state | total | elapsed |
+> battery | next | now`), `BD0B02` is 11 bytes (the answer to the `DB 02 04` on/off command) and
+> has **no** `18..26` — that offset is buffer residue (`0005EEC0` and friends, which converts to
+> 1970). The old "the segment is missing while sterilizing" note mixed the two frames up:
+> on 2026-11-08, 6/6 state-`01` `BD0E02` replies carried a complete next/now pair.
 >
-> Correct approach: **check the `6..8` state byte first, then decide whether to read `18..26`** —
-> or validate the value (`> 1600000000`, i.e. after Sep 2020). Both `phone.html` and
-> `set_timer.py` do this.
+> Correct approach: **check the command word and the length** (`BD0E02` and >= 14 bytes) before
+> reading `18..26`, and validate the value (`> 1600000000`, i.e. after Sep 2020). Both
+> `phone.html` and `set_timer.py` do this.
 >
 > Note: the two samples below were transcribed from early notes and their byte grouping was
 > simplified in transcription. **Do not use them to infer frame length** — use the index table
@@ -653,9 +656,12 @@ To **read back** the current schedule, send three frames in order:
 
 ```
 DB 04 02 + ts     time sync (sync first, otherwise device-side timestamps are unreliable)
-DB 01 05          query the log (optional; usually preceded by a sync)
+DB 01 05          query the log (required before DB 01 07; usually preceded by a sync)
 DB 01 07          read the schedule -> replies BD 0D 07
 ```
+
+`DB 01 05` is not optional when reading the table back: `DB 01 07` only answers in the
+order `DB 04 02` -> `DB 01 05` -> `DB 01 07`.
 
 `DB 01 05` is a **stream**: the device pushes one record at a time, and you must reply
 `DB 06 06 01 + that record's start timestamp` before it releases the next one, until `FFFFFFFF`.
@@ -901,8 +907,9 @@ manual stop was **not tested on its own** — noted, not concluded.
   the BLE layer has nothing further; the exact silkscreen needs disassembly. **Not pursued.**
 - **Do later scheduled points keep the log readable?** — confirmed once (11-08 02:00,
   see §8.5); USB power needs no long-press restart. What is still missing is a **second
-  and a multi-day** repetition. The next natural scheduled point is 11-08 15:00 — just
-  read the log again then; no dedicated experiment or device change is needed.
+  and a multi-day** repetition: the last measurement in this document is 2026-11-08 and
+  there is no data after it. Just read the log at a scheduled point; no dedicated
+  experiment or device change is needed.
 - **Physical mechanism and real capacity of the log queue** — behaviour is measured
   (ack consumes, no rewind), but "physical delete" vs "non-rewindable read marker" is
   indistinguishable at the BLE layer, and the capacity is unknown (37 / 42 / 45 were

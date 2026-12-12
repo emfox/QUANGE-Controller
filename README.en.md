@@ -39,14 +39,15 @@ refresh no longer loses it (see the log-queue note under *Known limitations*).
 ### Script
 
 ```bash
-pip install bleak
+# Python 3.10+ is required (bleak 3.x)
+pip install "bleak>=3,<4"
 
 python tools/set_timer.py --at 03:00 --dur 5        # 03:00 daily, 5 minutes
 python tools/set_timer.py --at "07:00=4,22:00=5"    # twice a day
 python tools/set_timer.py --query                   # read state + next run
 python tools/set_timer.py --start                   # sterilize right now
 python tools/set_timer.py --list                    # read the schedule from the device
-python tools/set_timer.py --logs                    # read the usage log (read-only, read-once)
+python tools/set_timer.py --logs                    # read the usage log (read-once: each ACK consumes it)
 python tools/set_timer.py --logs-all                # drain the unread queue
 python tools/set_timer.py --version                 # read the firmware version
 python tools/set_timer.py --stop                    # stop immediately
@@ -107,7 +108,7 @@ Full field descriptions, reply parsing and the init sequence:
 │   ├── tc32_disasm.py                 TC32 disassembly and call graph (read-only)
 │   ├── tc32_ram.py                    RAM/IO access matrix (constant propagation, read-only)
 │   ├── mibeacon.py                    MiBeacon broadcast codec (self-tested)
-│   ├── cmd_probe.py                   Send raw frames and log replies (unknown-command probing)
+│   ├── cmd_probe.py                   Send raw frames and log replies (read-only by default)
 │   └── wxapkg_unpack.py              wxapkg unpacker (incl. the V1MMWX format)
 ├── firmware/
 │   ├── rom_512k.bin                   Full flash backup (512 KB)
@@ -224,12 +225,13 @@ In short: **the bundle must be decrypted; the protocol does not.**
   the original app could never produce; bypass with `set_timer.py --force`;
 - **Power-loss / battery-swap scenarios do not apply**: the test unit has been converted to USB
   power, so it neither powers off nor loses its clock (protocol §9);
-- **Cloud usage history is permanently lost, but a local archive now exists**: the history never
-  lives on the device — the mini program streams the log (`BD 08 05`) up to `api.sh-lifefun.cn`,
-  then reads it back through `get_device_use_log` to draw the charts. With the backend gone that
-  chain is dead: anything recorded while it was down cannot be recovered, and the day/week/month
-  charts are no longer generated. Logs are **read once**: the device keeps a pending-upload queue
-  and each ACK consumes one record, so already-read records never come back. Once empty, no
+- **Cloud usage history is permanently lost, but a local archive now exists**: the mini program
+  streamed the log (`BD 08 05`) up to `api.sh-lifefun.cn`, then read it back through
+  `get_device_use_log` to draw the charts. The device itself keeps a pending-upload queue and the
+  records stay in flash — but everything that reached the cloud is gone with the backend, the
+  day/week/month charts are no longer generated, and records the queue already handed out cannot
+  be requested again. Logs are **read once per record**: each ACK consumes one entry, so
+  already-read records never come back. Once empty, no
   protocol command can rewind it, but **the next scheduled run writes a new record and makes the
   log readable again** — a USB-powered unit needs no restart (a power cycle does not bring
   consumed records back either). See [docs/protocol.en.md](docs/protocol.en.md) §5.3.

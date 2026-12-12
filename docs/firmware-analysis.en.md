@@ -84,7 +84,7 @@ Other strings: `Hi-YM01-12DC2110000` @`0x2F8C`, `Hi-YM01-12DC2000000` @`0xD3BA` 
 >
 > Still unverified: where that cursor lives. `0x40640 = 01`, `0x42000 = 85 (0x55)` and `0x45000 = 01` are candidates. Confirming it needs a second dump after consuming a few new records.
 
-## 5. Time base (closes the open question in §8.2)
+## 5. Time base (closes the open question in protocol §8.3)
 
 Slots 179–187 use a second time base: `0x0000FD20`, `0x00024EA0`, `0x0003A020`, `0x0004F1A0` … These are seconds since 1970-01-01 00:00 UTC. Converted to UTC+8, **every type=0 (scheduled) record lands on 02:00 each day** (64,800 s = 18:00 UTC = 02:00 CST), exactly where the normal records sit; the type=1 (manual / power-on) records in the same batch sit at arbitrary times.
 

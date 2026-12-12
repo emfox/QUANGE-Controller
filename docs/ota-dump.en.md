@@ -151,7 +151,9 @@ verified against real hardware.
 ## 5. Procedure
 
 Run these from `tools/`. Replace `<MAC>` with your device MAC.
-The script is **dry-run by default** — only `--commit` touches hardware.
+The script is **dry-run by default**. `--commit` additionally requires an explicit `--phase`
+and confirmation of the target MAC (typed back after the MAC and firmware sha256 are printed;
+`--yes` for non-interactive use). `--commit` on its own is an error.
 
 ### 5.1 Review the frames without touching the device
 
@@ -216,6 +218,11 @@ A full read sends `D4 000000 000008` (addr=0, len=`0x80000`); the firmware strea
 
 The script ends the stream after **3 s of silence** — keep that behaviour. A fixed 540 s wait
 in the first run yielded just one extra packet.
+
+If packets are still missing when it stops, the script does **not** overwrite `--out`: it writes
+`<out>.partial` instead (a truncated image is the easiest way to destroy the previous good
+dump). Only a complete read lands in `--out`; pass `--allow-partial` if you really want to keep
+a truncated image.
 
 ### 5.5 Patch the dropped leading packets (required)
 
