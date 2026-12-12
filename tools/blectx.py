@@ -18,7 +18,19 @@ inevitably misses the device. The rules mirror NAME_FILTERS in phone.html.
 """
 import asyncio
 
-from bleak import BleakClient, BleakScanner
+
+def _bleak():
+    """Import bleak on demand.
+
+    Every tool imports this module (for name matching and UUID helpers), but only
+    the ones that actually touch the radio need bleak. Importing it lazily keeps
+    --help and --dry-run working on a machine without the BLE stack installed.
+    """
+    try:
+        import bleak
+    except ImportError:
+        raise SystemExit('bleak is required for BLE access: pip install "bleak>=3,<4"')
+    return bleak
 
 
 def short_uuid(u):
@@ -34,7 +46,7 @@ def hexs(b):
 
 async def scan_all(timeout: float = 10.0):
     """Return {address: (BLEDevice, AdvertisementData)}"""
-    res = await BleakScanner.discover(timeout=timeout, return_adv=True)
+    res = await _bleak().BleakScanner.discover(timeout=timeout, return_adv=True)
     # bleak 3.x guarantees a dict; older versions may return a list
     if isinstance(res, dict):
         return res
@@ -99,7 +111,7 @@ def _name_match(nm: str, spec: str) -> bool:
 
 
 async def find_device(name=DEFAULT_NAME_SPEC, address=None, timeout: float = 10.0,
-                      quiet=False):
+                      quiet=False, allow_service_fallback=False):
     """Scan once and locate the device by MAC or name.
 
     Returns (BLEDevice, AdvertisementData), or (None, None).
@@ -107,6 +119,11 @@ async def find_device(name=DEFAULT_NAME_SPEC, address=None, timeout: float = 10.
     Match order: MAC > name prefix > advertised service (0x1812 / 0x180F). The last tier
     helps when the device advertises under an unexpected name, but it is not a hard
     guarantee: both the name and 0x1812 come from the same config block.
+
+    The service tier is opt-in (allow_service_fallback=True): 0x1812 and 0x180F are
+    generic (HID keyboards/mice advertise 0x1812, almost anything with a battery
+    advertises 0x180F), so auto-selecting on them can silently pick a stranger's
+    device and write frames to it. Read-only callers may enable it; writers should not.
 
     With an explicit `address` the other tiers are disabled — there is no fallback to a
     different device.
@@ -138,13 +155,14 @@ async def find_device(name=DEFAULT_NAME_SPEC, address=None, timeout: float = 10.
 
         # Fallback: the name did not match but the advertisement looks right.
         # Name matching breaks once the device is renamed; this tier usually survives
-        # it, though both come from the same config block.
-        seen = {id(h[0]) for h in hits}
-        for addr, (dev, adv) in found.items():
-            if id(dev) in seen:
-                continue
-            if _looks_like_device(adv):
-                hits.append((dev, adv, 2))
+        # it, though both come from the same config block. Opt-in only - see docstring.
+        if allow_service_fallback:
+            seen = {id(h[0]) for h in hits}
+            for addr, (dev, adv) in found.items():
+                if id(dev) in seen:
+                    continue
+                if _looks_like_device(adv):
+                    hits.append((dev, adv, 2))
 
     if hits:
         hits.sort(key=lambda x: (x[2], -((x[1].rssi if x[1].rssi is not None else -999))))
@@ -165,13 +183,18 @@ async def find_device(name=DEFAULT_NAME_SPEC, address=None, timeout: float = 10.
         print("       try fresh batteries.")
         print("    -- The advertising name may be QUANGE-WY020702, or fall back to the")
         print("       module default kHID.")
-        print("       Matching already fell back to the 0x1812/0x180F services; if it is")
-        print("       still empty, pass -a <MAC> to address the device directly.")
+        if allow_service_fallback:
+            print("       Matching already fell back to the 0x1812/0x180F services; if it is")
+            print("       still empty, pass -a <MAC> to address the device directly.")
+        else:
+            print("       Service fallback is off by default; pass -a <MAC> to address the")
+            print("       device directly (or --allow-service-fallback for a read-only scan).")
     return None, None
 
 
 async def connect(name=None, address=None, scan_time=10.0, timeout=20.0,
-                  on_disconnect=None, quiet=False, retries=3):
+                  on_disconnect=None, quiet=False, retries=3,
+                  allow_service_fallback=False):
     """Scan then connect, retrying on failure.
 
     Every attempt rescans so the BLEDevice is fresh. With a weak signal (below
@@ -180,7 +203,8 @@ async def connect(name=None, address=None, scan_time=10.0, timeout=20.0,
     """
     last_err = None
     for attempt in range(1, retries + 1):
-        dev, adv = await find_device(name, address, scan_time, quiet)
+        dev, adv = await find_device(name, address, scan_time, quiet,
+                                     allow_service_fallback=allow_service_fallback)
         if dev is None:
             last_err = "device not found"
             await asyncio.sleep(2)
@@ -188,7 +212,8 @@ async def connect(name=None, address=None, scan_time=10.0, timeout=20.0,
         rssi = adv.rssi if adv.rssi is not None else -999
         if not quiet:
             print(f"[*] Connect attempt {attempt}/{retries} to {dev.address} (RSSI {rssi}) ...")
-        client = BleakClient(dev, timeout=timeout, disconnected_callback=on_disconnect)
+        client = _bleak().BleakClient(dev, timeout=timeout,
+                                      disconnected_callback=on_disconnect)
         try:
             await client.connect()
             if client.is_connected:

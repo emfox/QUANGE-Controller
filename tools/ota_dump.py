@@ -1,16 +1,29 @@
 """Reproduce the vendor OTA frames from app-service.js and drive the BLE-Hacker dumper.
 
 Default mode is dry-run: it prints every frame and touches no hardware.
-Pass --commit to actually write to the device.
-See docs/ota-dump.en.md for the full procedure and the risks involved.
+--commit additionally requires an explicit --phase and confirmation of the target
+MAC. See docs/ota-dump.en.md for the full procedure and the risks involved.
 """
 
 import argparse
 import asyncio
+import hashlib
 import pathlib
+import sys
 import time
 
-from bleak import BleakClient, BleakScanner
+
+def _bleak():
+    """Import bleak on demand so --help and the dry run work without it."""
+    try:
+        import bleak
+    except ImportError:
+        raise SystemExit('bleak is required for BLE access: pip install "bleak>=3,<4"')
+    return bleak
+
+
+FW_LEN = 39652          # BLE-Hacker.bin, built for TLSR8258 (docs/ota-dump 2.1)
+FW_MAGIC_AT = 8         # "KNLT" lands at flash 0x20008
 
 # Override with --target-mac; this is the MAC of the test unit in the docs.
 TARGET = "1C:45:C2:00:9B:B6"
@@ -50,8 +63,26 @@ def build_frames(fw: bytes):
     return press, frames, end
 
 
-async def connect(mac: str) -> BleakClient:
-    c = BleakClient(mac, timeout=30.0)
+async def connect(mac: str):
+    """Connect by MAC, preferring a scanned BLEDevice.
+
+    Handing a bare address string to BleakClient fails on Windows and means
+    nothing on macOS (CoreBluetooth uses per-host UUIDs), which is exactly the
+    gotcha blectx.py documents. Scan first; only fall back to the string when the
+    device is not advertising under that address.
+    """
+    bleak = _bleak()
+    try:
+        found = await bleak.BleakScanner.discover(timeout=8.0, return_adv=True)
+        entries = found.items() if isinstance(found, dict) else ((d.address, (d, a)) for d, a in found)
+        for addr, (dev, adv) in entries:
+            if addr.upper() == mac.upper():
+                c = bleak.BleakClient(dev, timeout=30.0)
+                await c.connect()
+                return c
+    except Exception as e:
+        print(f"  scan-first connect failed ({type(e).__name__}: {e}); trying the raw address")
+    c = bleak.BleakClient(mac, timeout=30.0)
     await c.connect()
     return c
 
@@ -106,7 +137,7 @@ async def find_hacker(scan_time: float):
     def cb(dev, adv):
         if match(dev, adv):
             found[dev.address] = (dev, adv)
-    scanner = BleakScanner(detection_callback=cb)
+    scanner = _bleak().BleakScanner(detection_callback=cb)
     await scanner.start()
     await asyncio.sleep(scan_time)
     await scanner.stop()
@@ -116,7 +147,7 @@ async def find_hacker(scan_time: float):
 
 
 async def phase_dump(addrs, commit: bool, scan_time: float, timeout: float,
-                     merge: bool = False):
+                     merge: bool = False, allow_partial: bool = False):
     print(f"[phase dump] read {FLASH_SIZE} bytes via 0xD4 (merge={merge})")
     if not commit:
         cmd = bytes([0xD4, 0, 0, 0, FLASH_SIZE & 0xFF,
@@ -174,10 +205,21 @@ async def phase_dump(addrs, commit: bool, scan_time: float, timeout: float,
     finally:
         await c.disconnect()
 
+    complete = len(got) * 16 >= FLASH_SIZE
+    if not complete and not allow_partial:
+        # A partial dump is the normal outcome of a bad link (docs 5.5 notes the
+        # first 160 B are often lost). Never let it overwrite a good image: the
+        # docs' own recovery path says to merge this pass into the previous file.
+        part = ROM_OUT.with_suffix(ROM_OUT.suffix + ".partial")
+        part.write_bytes(bytes(buf))
+        print(f"  INCOMPLETE: {FLASH_SIZE - len(got)*16} bytes missing; "
+              f"partial image kept at {part}")
+        print("  re-run when the link is better, or pass --allow-partial to accept it")
+        return False
     ROM_OUT.write_bytes(bytes(buf))
     print(f"  saved {ROM_OUT} ({ROM_OUT.stat().st_size} bytes), "
           f"missing {FLASH_SIZE - len(got)*16} bytes")
-    return len(got) * 16 >= FLASH_SIZE
+    return complete
 
 
 async def phase_restore(addrs, commit: bool, scan_time: float):
@@ -200,12 +242,37 @@ async def phase_restore(addrs, commit: bool, scan_time: float):
     print("  power-cycle the device; it should come back with the original firmware")
 
 
+def _confirm(a, phase, fw_sha):
+    mac = a.mac if phase in ("dump", "restore") and a.mac else TARGET
+    print()
+    print(f"target MAC : {mac}")
+    print(f"phase      : {phase}")
+    print(f"firmware   : {fw_sha or '(not used by this phase)'}")
+    if a.yes:
+        print("--yes given, continuing")
+        return True
+    if not sys.stdin.isatty():
+        print("refusing: stdin is not a terminal; pass --yes to confirm non-interactively")
+        return False
+    typed = input(f"Type {mac} to continue (anything else aborts): ").strip()
+    return typed.upper() == mac.upper()
+
+
 async def main():
     global TARGET, FIRMWARE, ROM_OUT
-    ap = argparse.ArgumentParser()
+    ap = argparse.ArgumentParser(
+        description=__doc__,
+        formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--commit", action="store_true", help="actually write to hardware")
     ap.add_argument("--phase", choices=["handshake", "flash", "dump", "restore", "all"],
-                    default="all")
+                    default=None,
+                    help="explicit phase; REQUIRED together with --commit")
+    ap.add_argument("--yes", action="store_true",
+                    help="skip the interactive MAC confirmation")
+    ap.add_argument("--allow-partial", action="store_true",
+                    help="write an incomplete dump to --out instead of keeping a .partial")
+    ap.add_argument("--force-firmware", action="store_true",
+                    help="skip the BLE-Hacker.bin size/magic check (dangerous)")
     ap.add_argument("--delay", type=float, default=0.015, help="inter-block delay, s")
     ap.add_argument("--scan-time", type=float, default=20.0)
     ap.add_argument("--timeout", type=float, default=600.0, help="dump timeout, s")
@@ -217,51 +284,84 @@ async def main():
     ap.add_argument("--out", default="", help="path for the ROM dump")
     a = ap.parse_args()
 
+    if a.commit and a.phase is None:
+        ap.error("--commit needs an explicit --phase: handshake, flash, dump, restore "
+                 "or all. There is no implicit flashing.")
+
+    phase = a.phase or "all"
     TARGET = a.target_mac
     if a.firmware:
         FIRMWARE = pathlib.Path(a.firmware)
     if a.out:
         ROM_OUT = pathlib.Path(a.out)
 
+    placeholder = False
     if FIRMWARE.exists():
         fw = FIRMWARE.read_bytes()
-        placeholder = False
-    elif a.commit and a.phase in ("flash", "all"):
+    elif a.commit and phase in ("flash", "all"):
         raise SystemExit(f"ERROR: {FIRMWARE} not found. Download BLE-Hacker.bin "
-                         f"(see docs/ota-dump.en.md §2) or pass --firmware <path>.")
+                         f"(see docs/ota-dump.en.md 2) or pass --firmware <path>.")
     else:
-        fw = bytes(39652)
+        fw = bytes(FW_LEN)
         placeholder = True
+
+    fw_sha = None if placeholder else hashlib.sha256(fw).hexdigest()
+    if not placeholder and phase in ("flash", "all"):
+        problems = []
+        if len(fw) != FW_LEN:
+            problems.append(f"size {len(fw)} B, expected {FW_LEN} B")
+        if fw[FW_MAGIC_AT:FW_MAGIC_AT + 4] != b"KNLT":
+            problems.append(f"magic at +{FW_MAGIC_AT} is {fw[FW_MAGIC_AT:FW_MAGIC_AT+4]!r}, "
+                            f"expected b'KNLT'")
+        if problems and not a.force_firmware:
+            raise SystemExit("ERROR: firmware does not look like BLE-Hacker.bin for "
+                             "TLSR8258: " + "; ".join(problems) +
+                             ". Refusing to flash. Pass --force-firmware to override.")
+
     press, frames, end = build_frames(fw)
     tag = " (PLACEHOLDER - download BLE-Hacker.bin for real frames)" if placeholder else ""
     print(f"firmware   : {FIRMWARE.name}  {len(fw)} bytes{tag}")
+    if fw_sha:
+        print(f"sha256     : {fw_sha}")
+    print(f"target MAC : {TARGET}")
     print(f"updata_press: {press}  ->  {len(frames)} blocks (loop includes e==press)")
     print(f"handshake  : 01FF")
     for i in (0, 1, len(frames) - 1):
         print(f"  block[{i:>4}] = {frames[i].hex().upper()}")
     print(f"end frame  : {end.hex().upper()}  ({len(end)} bytes)")
     print(f"est. write : ~{len(frames) * (a.delay + 0.01):.0f}s at {a.delay}s spacing")
-    print(f"commit     : {a.commit}")
+    print(f"commit     : {a.commit}  phase: {phase}")
     print()
 
     if not a.commit:
-        print("DRY RUN - nothing was sent. Add --commit to write.")
-        return
+        print("DRY RUN - nothing was sent. Add --commit --phase <phase> to write.")
+        return 0
 
-    addrs = [a.mac] if a.mac else []
-    if a.phase in ("handshake", "all"):
+    if not _confirm(a, phase, fw_sha):
+        print("aborted, nothing was sent")
+        return 4
+
+    if phase in ("handshake", "all"):
         await phase_handshake(True)
-    if a.phase in ("flash", "all"):
+    addrs = [a.mac] if a.mac else []
+    if phase in ("flash", "all"):
         await phase_flash(frames, end, True, a.delay)
         addrs = await find_hacker(a.scan_time)
         if not addrs:
             print("ABORT: device did not reboot as BLE_xxxxxx. Do NOT retry blindly.")
-            return
-    if a.phase in ("dump", "all"):
-        await phase_dump(addrs, True, a.scan_time, a.timeout, a.merge)
-    if a.phase in ("restore", "all"):
+            return 5
+    if phase in ("dump", "all"):
+        ok = await phase_dump(addrs, True, a.scan_time, a.timeout, a.merge,
+                              a.allow_partial)
+        if not ok:
+            return 5
+    if phase in ("restore", "all"):
         await phase_restore(addrs, True, a.scan_time)
+    return 0
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    try:
+        sys.exit(asyncio.run(main()))
+    except KeyboardInterrupt:
+        sys.exit(130)

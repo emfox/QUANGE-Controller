@@ -57,8 +57,11 @@ async def scan_only(timeout):
 
 
 async def survey(a):
+    # Read-only survey: the 0x1812/0x180F fallback is acceptable here (nothing is
+    # written to the device), unlike in the writer tools.
     client = await bx.connect(a.name, a.address, a.scan_time, a.connect_timeout,
-                              on_disconnect=lambda _: log("[!] Device disconnected"))
+                              on_disconnect=lambda _: log("[!] Device disconnected"),
+                              allow_service_fallback=True)
     if client is None:
         return 1
 
