@@ -181,9 +181,13 @@ devices) and **hub virtual events** — plus one pure-hardware bypass:
 XiaoAI / Mi Home app → Mi cloud → Bemfa (or HassLife) → MQTT/TCP → local bridge → BLE → holder
 ```
 
-Bemfa is the lightest: create a topic in its console — **the last three characters pick the Mi
-Home category** (`001` socket, `002` light, `003` fan, `004` sensor, `005` air conditioner,
-`006` switch, `009` curtain) — then in Mi Home go to My → Other platform devices → Add → 巴法 and
+The account here is a **free Bemfa account of its own** (email, or WeChat QR login), not a Xiaomi
+developer qualification; Mi Home only binds that third-party account through "Other platform
+devices", with no review. Bemfa is the lightest: create a topic in its console — **the last three
+characters pick the Mi Home category** (`001` socket, `002` light, `003` fan, `004` sensor,
+`005` air conditioner, `006` switch, `009` curtain; the console docs also list `010` thermostat,
+`011` water heater, `012` TV, `013` air purifier — check what Mi Home actually shows after
+binding) — then in Mi Home go to My → Other platform devices → Add → 巴法 and
 log in with the Bemfa account; the device syncs automatically. Switch devices only exchange
 `on` / `off`, which map exactly onto `DB 02 04 01` / `DB 02 04 00`; a second `004` topic can
 carry "sterilizing/idle, battery" in the temperature/humidity/switch fields so Mi Home shows
