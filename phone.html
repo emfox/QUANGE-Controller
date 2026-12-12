@@ -5,9 +5,21 @@
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#f5f5f7">
 <title>全格（QUANGE）智能杀菌牙刷杯架 · 蓝牙控制</title>
+<meta name="description" content="用手机浏览器通过蓝牙直连全格 QUANGE WY020702 杀菌杯架：读取/设置定时、立即消杀、读取消杀记录并本地存档。无需安装 App。">
+<meta name="application-name" content="QUANGE 控制器">
+<link rel="manifest" href="./manifest.webmanifest">
+<link rel="icon" type="image/png" sizes="192x192" href="./icons/icon-192.png">
+<link rel="apple-touch-icon" href="./icons/icon-192.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="QUANGE">
+<meta property="og:type" content="website">
+<meta property="og:title" content="全格（QUANGE）智能杀菌牙刷杯架 · 蓝牙控制">
+<meta property="og:description" content="浏览器直连蓝牙：定时、立即消杀、读取消杀记录并本地存档。">
+<meta property="og:image" content="https://emfox.github.io/QUANGE-Controller/icons/icon-512.png">
+<meta name="twitter:card" content="summary">
 <style>
   :root{
-    --bg:#f5f5f7; --card:#ffffff; --text:#1d1d1f; --sub:#86868b;
+    --bg:#f5f5f7; --card:#ffffff; --text:#1d1d1f; --sub:#6e6e73;
     --line:#e5e5ea; --accent:#0a84ff; --ok:#34c759; --warn:#ff9500; --err:#ff3b30;
     --radius:16px;
   }
@@ -88,7 +100,7 @@
   <h2>连接</h2>
   <div class="row">
     <span class="k">状态</span>
-    <span class="v"><span class="dot" id="dot"></span><span id="connText">未连接</span></span>
+    <span class="v"><span class="dot" id="dot"></span><span id="connText" aria-live="polite">未连接</span></span>
   </div>
   <div class="row">
     <span class="k">设备</span>
@@ -115,7 +127,7 @@
 
 <div class="card">
   <h2>当前状态</h2>
-  <div class="big" id="stateMain" style="margin-bottom:12px">—</div>
+  <div class="big" id="stateMain" style="margin-bottom:12px" aria-live="polite">—</div>
   <div class="row"><span class="k">下次消杀</span><span class="v" id="nextTime">—</span></div>
   <div class="row"><span class="k">电量</span><span class="v" id="battery">—</span></div>
   <div class="row"><span class="k">固件版本</span><span class="v" id="fwVer">—</span></div>
@@ -145,7 +157,7 @@
 
 <div class="card">
   <h2>消杀记录</h2>
-  <div class="sub" id="logSummary">设备队列：未读取</div>
+  <div class="sub" id="logSummary" aria-live="polite">设备队列：未读取</div>
   <div id="logList"><div class="empty">点「读取记录」拉取</div></div>
   <div class="btnrow">
     <button id="btnReadLogs" class="ghost">读取记录</button>
@@ -168,8 +180,11 @@
     <button id="btnExportCsv" class="ghost">导出 CSV</button>
   </div>
   <div class="btnrow">
+    <button id="btnImportJson" class="ghost">导入 JSON 存档</button>
     <button id="btnClearArchive" class="danger">清空存档</button>
   </div>
+  <input type="file" id="fileImport" accept=".json,application/json" style="display:none">
+  <div class="sub" id="archiveStats" style="margin-top:10px"></div>
   <p class="hint" style="margin:12px 0 0">
     存档保存在本浏览器（<code>localStorage</code>），不随页面更新丢失；清除浏览器数据会一并清除，
     重要数据请定期导出。CSV 用 UTF-8 BOM 编码，Excel 可直接打开。<br>
@@ -899,6 +914,7 @@
   }
 
   function renderArchive() {
+    renderStats();
     const box = $("logArchive");
     const sum = $("logArchiveSummary");
     $("btnExportJson").disabled = !archive.length;
@@ -940,6 +956,77 @@
       more.textContent = `仅显示最近 ${rows.length} 条，完整内容请导出`;
       box.appendChild(more);
     }
+  }
+
+  // ---------- Local statistics ----------
+  // The vendor cloud used to draw the day/week/month charts from the uploaded
+  // log; that data is local now. Records written before the RTC was synced carry
+  // a 1970-based counter, not a date, so they are reported separately.
+  function renderStats() {
+    const box = $("archiveStats");
+    const known = archive.filter(r => r.ts !== null);
+    if (!known.length) { box.textContent = ""; return; }
+    const days = new Map();
+    let totalSec = 0;
+    for (const r of known) {
+      const d = new Date(r.ts * 1000);
+      const key = `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+      const row = days.get(key) || { n: 0, s: 0 };
+      row.n++; row.s += r.dur;
+      days.set(key, row);
+      totalSec += r.dur;
+    }
+    const recent = [...days.entries()]
+      .sort((a, b) => (a[0] < b[0] ? 1 : -1))
+      .slice(0, 7)
+      .map(([k, v]) => `${k.slice(5)} ${v.n} 次 / ${Math.round(v.s / 60)} 分`);
+    const unknown = archive.length - known.length;
+    box.style.whiteSpace = "pre-wrap";
+    box.textContent = `累计 ${known.length} 次 · ${Math.round(totalSec / 60)} 分钟` +
+      (unknown ? `（另有 ${unknown} 条时间未知，未计入）` : "") +
+      "\n最近 7 天：" + (recent.join(" · ") || "—");
+  }
+
+  // ---------- Import ----------
+  // Accepts this page's own export ({records:[...]}) or a bare array, so an
+  // archive survives a browser reset or moves to another phone.
+  function normImported(r) {
+    if (!r || typeof r !== "object") return null;
+    const dur = Number.isInteger(r.dur_s) ? r.dur_s : r.dur;
+    const raw = Number.isInteger(r.raw_ts) ? r.raw_ts
+      : (Number.isInteger(r.raw) ? r.raw : undefined);
+    const ts = (typeof r.ts === "number" && Number.isFinite(r.ts)) ? r.ts : null;
+    const seen = Number.isFinite(r.seen) ? r.seen
+      : (Number.isFinite(Date.parse(r.archived_at)) ? Date.parse(r.archived_at) : Date.now());
+    return { ts, raw, dur, type: r.type, st: r.st, seen, acked: r.acked !== false };
+  }
+
+  async function importArchive(event) {
+    const input = event && event.target;
+    const file = input && input.files && input.files[0];
+    if (input) input.value = "";
+    if (!file) return;
+    let doc;
+    try {
+      doc = JSON.parse(await file.text());
+    } catch (e) {
+      alert("不是合法的 JSON：" + (e.message || e));
+      return;
+    }
+    const list = Array.isArray(doc) ? doc : (doc && Array.isArray(doc.records) ? doc.records : null);
+    if (!list) { alert("JSON 里没有 records 数组"); return; }
+    let added = 0, dup = 0, bad = 0;
+    for (const r of list) {
+      const rec = normImported(r);
+      if (!rec || !isValidLog(rec)) { bad++; continue; }
+      if (archive.some(a => sameRecord(a, rec))) { dup++; continue; }
+      archive.push(rec);
+      added++;
+    }
+    if (archive.length > ARCHIVE_MAX) archive = archive.slice(-ARCHIVE_MAX);
+    saveArchive();
+    renderArchive();
+    log(`导入完成：新增 ${added} 条，重复 ${dup} 条，非法 ${bad} 条`);
   }
 
   function download(name, text, mime) {
@@ -1215,6 +1302,8 @@
     };
     $("btnExportJson").onclick = exportJson;
     $("btnExportCsv").onclick = exportCsv;
+    $("btnImportJson").onclick = () => $("fileImport").click();
+    $("fileImport").onchange = importArchive;
     $("btnClearArchive").onclick = clearArchive;
     $("btnSave").onclick = () => exclusive(saveList);
     $("btnAdd").onclick = () => {
@@ -1226,6 +1315,12 @@
     $("btnStop").onclick = () => exclusive(() => send(FRAME_STOP, "关闭"));
 
     log("准备就绪。电池机型先长按设备按键 3 秒开机；USB 常供电机型不再自动关机，可直接连接。");
+
+    // Offline shell: the page is a single static file, so it works in the
+    // bathroom even when the phone has no network.
+    if ("serviceWorker" in navigator) {
+      navigator.serviceWorker.register("./sw.js").catch(() => {});
+    }
   }
 
   document.addEventListener("DOMContentLoaded", init);

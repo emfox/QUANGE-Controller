@@ -12,6 +12,9 @@
 
 > 在线版：**https://emfox.github.io/QUANGE-Controller/**
 > （手机 Chrome 打开 → 加到主屏幕，用起来和小程序一样）
+>
+> 页面带 `manifest` 与 Service Worker，第一次联网加载后可**离线打开**，
+> 也能以独立窗口运行（不再显示浏览器地址栏）。
 
 ---
 
@@ -91,6 +94,9 @@ python tools/set_timer.py -n kHID --query            # 只按某个前缀找
 .
 ├── index.html                         GitHub Pages 入口
 ├── phone.html                         网页版控制器（Web Bluetooth）
+├── manifest.webmanifest               PWA 清单（可安装、独立窗口）
+├── sw.js                              Service Worker（离线缓存）
+├── icons/                             应用图标（192 / 512 / maskable）
 ├── tools/
 │   ├── set_timer.py                   命令行改定时（推荐）
 │   ├── blectx.py                      BLE 公共模块
@@ -212,7 +218,9 @@ python tools/set_timer.py -n kHID --query            # 只按某个前缀找
   USB 常供电不必重启（重启也找不回已读记录），见 [docs/protocol.zh-CN.md](docs/protocol.zh-CN.md) §5.3；
   云端那一侧见 [docs/miniprogram.zh-CN.md](docs/miniprogram.zh-CN.md) §5.2。
   **网页版现在会先把每条记录写入浏览器本地存档、再回确认帧**，并在读取前提示队列将被消费，
-  可取消；存档可一键导出 JSON / CSV（Excel 直开），刷新或误关页面都不会丢。
+  可取消；存档可一键导出 JSON / CSV（Excel 直开）、也可把导出的 JSON 重新导入合并，
+  刷新或误关页面都不会丢。存档页还会按天汇总累计次数与分钟数（最近 7 天），
+  相当于把云端下线后失去的日/周曲线挪到本地。
   若某条记录显示「**时间未知**」，说明它写于设备时钟未对时期间 —— 此时固件写的是
   「1970 起算的秒数」而不是墙钟时间（机制见 [docs/firmware-analysis.zh-CN.md](docs/firmware-analysis.zh-CN.md) §5）。
   连接时会用 `DB 04 02` 自动对时，之后写入的记录都是真实时间；

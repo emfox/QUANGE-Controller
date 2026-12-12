@@ -14,6 +14,9 @@ protocol** from the mini program bundle and ships two ready-to-use controllers:
 
 > Live demo: **https://emfox.github.io/QUANGE-Controller/**
 > (open in Chrome on Android, then *Add to Home screen* — it feels just like the old mini program)
+>
+> The page ships a `manifest` and a Service Worker: after one online load it opens
+> **offline** and runs as a standalone window (no address bar).
 
 ---
 
@@ -32,7 +35,9 @@ The page shows live state: idle / sterilizing with countdown, next run, battery,
 and the most recent run. Up to **4** schedule entries, 3–6 minutes each, fully editable
 (multiple entries verified). A *Read log* button pulls the device's sterilization history — every
 record is **saved to a local archive before its ACK is sent**, exportable as JSON / CSV, and a page
-refresh no longer loses it (see the log-queue note under *Known limitations*).
+refresh no longer loses it (see the log-queue note under *Known limitations*). The JSON export
+can be imported back to merge archives, and the page aggregates runs per day (last 7 days,
+total minutes), replacing the day/week charts the dead backend used to draw.
 
 > Web Bluetooth is not available in iOS Safari. Apple devices cannot use the web app.
 
@@ -99,6 +104,9 @@ Full field descriptions, reply parsing and the init sequence:
 .
 ├── index.html                        GitHub Pages entry point
 ├── phone.html                        Web Bluetooth controller
+├── manifest.webmanifest              PWA manifest (installable, standalone)
+├── sw.js                             Service worker (offline shell)
+├── icons/                            App icons (192 / 512 / maskable)
 ├── tools/
 │   ├── set_timer.py                  CLI schedule setter (recommended)
 │   ├── blectx.py                     Shared BLE helpers
