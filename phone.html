@@ -72,7 +72,6 @@
   .empty{color:var(--sub);font-size:14px;text-align:center;padding:16px 0}
   .item .unknown{color:var(--warn)}
   .sub{font-size:12px;color:var(--sub);margin:6px 0 0}
-  .btnrow button.danger{background:transparent;color:var(--err);border:1px solid var(--line)}
   #logArchive .item .grow{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 </style>
 </head>
@@ -209,7 +208,7 @@
   const isValidItem = it =>
       !!it && Number.isInteger(it.h) && it.h >= 0 && it.h <= 23 &&
       Number.isInteger(it.m) && it.m >= 0 && it.m <= 59 &&
-      DURATIONS.includes(it.d);
+      Number.isInteger(it.d) && it.d >= 0 && it.d <= 255;
 
   // Match on prefixes only, never on an exact model (suffixes differ by batch).
   // Firmware reverse engineering (2026-11-08) settled the advertising layout:
@@ -237,6 +236,9 @@
   let device = null, server = null, chWrite = null, chNotify = null;
   let items = [];
   let pendingList = false;
+  let dirty = false;          // schedule rows edited but not written yet
+  let expectedList = null;   // what saveList() just wrote, for the read-back check
+  let busy = false;          // one device sequence at a time (>= 0.5 s frame spacing)
   let logWaiter = null;
 
   const hex = arr => Array.from(new Uint8Array(arr))
@@ -249,18 +251,54 @@
     el.scrollTop = el.scrollHeight;
   }
 
+  const isConnected = () => !!(device && device.gatt && device.gatt.connected);
+
   function setConnected(on) {
     $("dot").className = "dot" + (on ? " on" : "");
     $("connText").textContent = on ? "已连接" : "未连接";
     $("btnConnect").disabled = on;
     $("btnDisconnect").disabled = !on;
-    ["btnRefresh", "btnSave", "btnStart", "btnStop", "btnRead", "btnAdd", "btnReadLogs"]
-      .forEach(id => $(id).disabled = !on);
-    if (!on) $("devName").textContent = "—";
-    $("btnAdd").disabled = !on || items.length >= MAX_ITEMS;
+    // btnAll belongs in this list: while connected, a second requestDevice()
+    // would overwrite device/chWrite and leak the first GATT link.
+    ["btnRefresh", "btnSave", "btnStart", "btnStop", "btnRead", "btnAdd", "btnReadLogs",
+     "btnAll"].forEach(id => $(id).disabled = !on || busy);
+    $("btnAdd").disabled = !on || busy || items.length >= MAX_ITEMS;
     // A read in progress must keep the button disabled even if the connection
     // event fires mid-loop: re-entering would consume the queue from two loops.
     if (readingLogs) $("btnReadLogs").disabled = true;
+    if (!on) {
+      $("devName").textContent = "—";
+      $("stateMain").textContent = "—";
+      $("stateMain").style.color = "";
+      ["nextTime", "battery", "fwVer", "lastLog"].forEach(id => $(id).textContent = "—");
+    }
+  }
+
+  // Every multi-frame sequence is serialized: the device drops frames sent less
+  // than ~0.5 s apart and a second sequence would interleave with the first.
+  function setBusy(on) {
+    busy = on;
+    const live = isConnected();
+    ["btnRefresh", "btnRead", "btnSave", "btnStart", "btnStop", "btnAll"]
+      .forEach(id => $(id).disabled = !live || on);
+    $("btnAdd").disabled = !live || on || items.length >= MAX_ITEMS;
+    $("btnReadLogs").disabled = !live || on || readingLogs;
+  }
+
+  // Web Bluetooth operations have no built-in deadline: a device that powers off
+  // mid-write leaves the UI waiting forever. Bound every await that talks to it.
+  function withTimeout(promise, ms, what) {
+    return Promise.race([
+      promise,
+      new Promise((_, reject) =>
+        setTimeout(() => reject(new Error(what + "超时（设备可能已休眠或断电）")), ms))
+    ]);
+  }
+
+  async function exclusive(fn) {
+    if (busy) { log("上一条命令还在执行，请稍候"); return undefined; }
+    setBusy(true);
+    try { return await fn(); } finally { setBusy(false); }
   }
 
   // ---------- Frames ----------
@@ -291,7 +329,8 @@
     return new Uint8Array(b);
   }
 
-  // Log record: BD0805/BD0806 | start timestamp (8) | duration in s (4) | type (2) | state (2)
+  // Log record (11 bytes): BD 08 05/06 | start ts (4, hex 6..14) | duration s (2,
+  // hex 14..18) | trigger (1, hex 18..20) | state (1, hex 20..22); FFFFFFFF = end
   function parseLog(s) {
     return {
       tsHex: s.slice(6, 14),
@@ -320,7 +359,10 @@
       const m = parseInt(c.slice(2, 4), 16);
       const d = parseInt(c.slice(4, 6), 16);
       if (h === 0xFF || m === 0xFF) continue;
-      if (!(h >= 0 && h < 24 && m >= 0 && m < 60 && d >= 1 && d <= 6)) continue;
+      // The firmware accepts any duration byte (protocol §3.3/§8.4), so keep
+      // whatever is really in the slot. Dropping 0 or >6 here would silently
+      // delete a schedule written by another client on the next save.
+      if (!(h >= 0 && h < 24 && m >= 0 && m < 60 && d >= 0 && d <= 255)) continue;
       out.push({ h: h, m: m, d: d });
     }
     return out;
@@ -349,13 +391,18 @@
       } else {
         $("stateMain").textContent = "待机";
         $("stateMain").style.color = "";
-        const nxt = parseInt(s.slice(18, 26), 16);
-        if (nxt > 1600000000) {
-          const dt = new Date(nxt * 1000);
-          $("nextTime").textContent =
-            `${dt.getMonth() + 1}月${dt.getDate()}日 ${pad2(dt.getHours())}:${pad2(dt.getMinutes())}`;
-        } else {
-          $("nextTime").textContent = "未设置";
+        // Only the 14-byte BD0E02 standby reply carries the next-run timestamp.
+        // BD0B02 (the 11-byte answer to DB 02 04 xx) has buffer residue there:
+        // reading it turns a real schedule into "未设置" until the next query.
+        if (pre === "BD0E02" && s.length >= 34) {
+          const nxt = parseInt(s.slice(18, 26), 16);
+          if (nxt > 1600000000) {
+            const dt = new Date(nxt * 1000);
+            $("nextTime").textContent =
+              `${dt.getMonth() + 1}月${dt.getDate()}日 ${pad2(dt.getHours())}:${pad2(dt.getMinutes())}`;
+          } else {
+            $("nextTime").textContent = "未设置";
+          }
         }
       }
       return;
@@ -364,6 +411,21 @@
     if (pre === "BD0D07" || pre === "BD0D08") {
       const list = parseList(s);
       if (pre === "BD0D07") {
+        if (expectedList) {
+          // The device's own read-back is the only proof a whole-table write
+          // landed (protocol §8.2: a write may not be acknowledged).
+          const same = expectedList.length === list.length &&
+            expectedList.every((it, i) => it.h === list[i].h && it.m === list[i].m && it.d === list[i].d);
+          if (same) log("回读校验通过：" + list.length + " 条与写入一致");
+          else {
+            log("回读校验失败：写入 " + JSON.stringify(expectedList) +
+                "，设备现为 " + JSON.stringify(list));
+            alert("保存后回读不一致，请再读一次确认");
+          }
+          expectedList = null;
+        }
+        if (dirty) log("注意：设备回读覆盖了尚未保存的本地修改");
+        dirty = false;
         items = list;
         renderItems();
         pendingList = false;
@@ -422,27 +484,45 @@
       const tin = document.createElement("input");
       tin.type = "time";
       tin.value = pad2(it.h) + ":" + pad2(it.m);
+      tin.setAttribute("aria-label", `第 ${i + 1} 条定时时间`);
       tin.onchange = e => {
-        const parts = e.target.value.split(":");
-        items[i].h = Number(parts[0]);
-        items[i].m = Number(parts[1]);
-        persist();
+        const m = /^(\d{2}):(\d{2})$/.exec(e.target.value);
+        const h = m ? Number(m[1]) : NaN, mi = m ? Number(m[2]) : NaN;
+        if (!m || h > 23 || mi > 59) {
+          // An empty <input type=time> yields "", which used to be stored as
+          // m:NaN. Put the last good value back instead of persisting garbage.
+          e.target.value = pad2(items[i].h) + ":" + pad2(items[i].m);
+          log("时间格式无效，已恢复为 " + e.target.value);
+          return;
+        }
+        items[i].h = h; items[i].m = mi;
+        dirty = true; persist(); log("定时已修改，尚未写入设备");
       };
 
       const sel = document.createElement("select");
-      DURATIONS.forEach(d => {
+      sel.setAttribute("aria-label", `第 ${i + 1} 条定时时长`);
+      const opts = DURATIONS.slice();
+      if (!opts.includes(it.d)) opts.push(it.d);   // preserve an out-of-spec device value
+      opts.forEach(d => {
         const o = document.createElement("option");
         o.value = String(d);
-        o.textContent = d + " 分钟";
+        o.textContent = d + " 分钟" + (DURATIONS.includes(d) ? "" : "（设备原值）");
         if (d === it.d) o.selected = true;
         sel.appendChild(o);
       });
-      sel.onchange = e => { items[i].d = Number(e.target.value); persist(); };
+      if (!DURATIONS.includes(it.d)) sel.style.color = "var(--warn)";
+      sel.onchange = e => {
+        items[i].d = Number(e.target.value); dirty = true; persist();
+        log("定时已修改，尚未写入设备");
+      };
 
       const del = document.createElement("button");
       del.className = "del";
       del.textContent = "✕";
-      del.onclick = () => { items.splice(i, 1); renderItems(); };
+      del.onclick = () => {
+        items.splice(i, 1); dirty = true; renderItems();
+        log("定时已修改，尚未写入设备");
+      };
 
       row.appendChild(no);
       row.appendChild(tin);
@@ -450,8 +530,7 @@
       row.appendChild(del);
       box.appendChild(row);
     });
-    $("btnAdd").disabled = !(device && device.gatt && device.gatt.connected) ||
-                          items.length >= MAX_ITEMS;
+    $("btnAdd").disabled = !isConnected() || busy || items.length >= MAX_ITEMS;
     persist();
   }
 
@@ -471,8 +550,11 @@
     if (list.length > MAX_ITEMS) return `最多 ${MAX_ITEMS} 条定时（固件上限，多出的会被丢弃）`;
     for (let i = 0; i < list.length; i++) {
       if (!isValidItem(list[i]))
-        return `第 ${i + 1} 条定时数据不合法（时间 00:00–23:59，时长只能是 3/4/5/6 分钟）`;
+        return `第 ${i + 1} 条定时数据不合法（时间 00:00–23:59，时长 0–255 分钟）`;
     }
+    const odd = list.filter(it => !DURATIONS.includes(it.d));
+    if (odd.length)
+      log(`注意：${odd.length} 条定时的时长不在 3–6 分钟内（固件接受任意字节，按原值写回）`);
     if (list.length === 1) return null;
 
     const mins = list.map(x => x.h * 60 + x.m).sort((a, b) => a - b);
@@ -525,6 +607,11 @@
   }
 
   async function connect(showAll) {
+    if (busy || isConnected()) {
+      log("已连接或正在连接：先点「断开」再切换设备");
+      return;
+    }
+    setBusy(true);
     try {
       log(showAll ? "扫描全部蓝牙设备…" : "按名称前缀扫描…");
       const filters = safeFilters(NAME_FILTERS);
@@ -548,43 +635,45 @@
       }
       device.addEventListener("gattserverdisconnected", () => {
         log("设备已断开");
+        chWrite = chNotify = server = null;
         setConnected(false);
-        $("stateMain").textContent = "—";
       });
 
       log("正在连接 " + (device.name || device.id) + " …");
-      server = await device.gatt.connect();
+      server = await withTimeout(device.gatt.connect(), 20000, "连接");
       $("devName").textContent = device.name || device.id;
-
-      try {
-        const gap = await server.getPrimaryService("generic_access");
-        const dn = await gap.getCharacteristic("device_name");
-        const raw = await dn.readValue();
-        const real = new TextDecoder().decode(raw).replace(/\0+$/, "");
-        if (real) { $("devName").textContent = real; log("GAP 设备名：" + real); }
-      } catch (e) { log("读 GAP 设备名失败（不影响使用）"); }
+      // The GAP name (Hi-YM01-…) is already in device.name; reading generic_access
+      // over GATT needs it in optionalServices, which Web Bluetooth refuses for
+      // blocklisted services, so that block could never succeed. device.id is the
+      // MAC on Android, which is the only identifier the README calls reliable.
+      log("设备 ID：" + (device.id || "?"));
 
       const svc = await server.getPrimaryService(SERVICE);
       chWrite = await svc.getCharacteristic(CH_WRITE);
+      chNotify = await svc.getCharacteristic(CH_NOTIFY);
+      // Attach before startNotifications: the device does not cache replies, so a
+      // notification delivered in between would be lost outright.
+      chNotify.addEventListener("characteristicvaluechanged", onNotify);
       try {
-        chNotify = await svc.getCharacteristic(CH_NOTIFY);
-        // Subscribe BEFORE any DB 04 02: the device drops that reply (and does not
-        // cache it) when nobody is listening yet, so refreshAll() must stay below
-        // this line. Measured 2026-11-07; see protocol §5.1.
         await chNotify.startNotifications();
-        chNotify.addEventListener("characteristicvaluechanged", onNotify);
         log("已订阅状态上报");
       } catch (e) {
-        log("订阅状态上报失败：" + e.message);
+        log("订阅状态上报失败：" + e.message + "（后续读取会超时）");
       }
 
       setConnected(true);
       log("连接成功");
-      await new Promise(r => setTimeout(r, 300));
       await refreshAll();
     } catch (e) {
       log("连接失败：" + (e.message || e));
+      // A successful gatt.connect() followed by a failed service lookup leaves a
+      // link the user cannot drop (断开 stays disabled while "not connected").
+      try { if (device && device.gatt && device.gatt.connected) device.gatt.disconnect(); }
+      catch (_) {}
+      chWrite = chNotify = server = null;
       setConnected(false);
+    } finally {
+      setBusy(false);
     }
   }
 
@@ -593,19 +682,22 @@
       if (chNotify) { try { await chNotify.stopNotifications(); } catch (_) {} }
       if (device && device.gatt.connected) device.gatt.disconnect();
     } catch (e) { log("断开异常：" + e.message); }
+    // Drop the handles: a stale chWrite makes send() believe the link is alive
+    // and every later state update look connected.
+    chWrite = chNotify = server = null;
     setConnected(false);
   }
 
   // ---------- Commands ----------
   async function send(frame, label) {
-    if (!chWrite) { log("尚未连接"); return false; }
+    if (!chWrite || !isConnected()) { log("尚未连接"); return false; }
     try {
-      await chWrite.writeValueWithoutResponse(frame);
+      await withTimeout(chWrite.writeValueWithoutResponse(frame), 5000, "写入");
       log("发送 " + label + "：" + hex(frame));
       return true;
     } catch (e) {
       try {
-        await chWrite.writeValue(frame);
+        await withTimeout(chWrite.writeValue(frame), 5000, "写入");
         log("发送 " + label + "（带应答）：" + hex(frame));
         return true;
       } catch (e2) {
@@ -632,7 +724,11 @@
     await new Promise(r => setTimeout(r, 700));
     await send(FRAME_LIST, "查询定时列表");
     await new Promise(r => setTimeout(r, 1600));
-    if (pendingList) log("没收到列表回包，可再点一次「从设备读取」");
+    if (pendingList) {
+      if (expectedList) log("没收到回读，无法确认这次写入是否生效");
+      expectedList = null;
+      log("没收到列表回包，可再点一次「从设备读取」");
+    }
     pendingList = false;
   }
 
@@ -658,7 +754,9 @@
   const CLOCK_FLOOR = 1600000000;    // below this the record is an unset-clock artifact
   const LOG_MAX     = 200;           // safety stop; the queue is never this long
 
-  let archive = [];                  // { ts, raw, dur, type, st, seen } -- ts null if clock unset
+  // acked === false: the record is on disk but its ACK was never confirmed, so the
+  // device may resend it. Only those may be de-duplicated -- see findPending().
+  let archive = [];                  // { ts, raw, dur, type, st, seen, acked }
   let session = [];                  // this run, for the visible list
   let readingLogs = false;
 
@@ -686,7 +784,12 @@
       if (!Array.isArray(raw)) return [];
       const clean = raw.filter(isValidLog)
         .map(r => ({ ts: r.ts, raw: r.raw, dur: r.dur, type: r.type, st: r.st,
-                     seen: typeof r.seen === "number" ? r.seen : Date.now() }));
+                     seen: (Number.isFinite(r.seen) && r.seen > 0 && r.seen < 4e12)
+                       ? r.seen : Date.now(),
+                     // Archives written before this flag existed are treated as
+                     // confirmed: assuming "pending" would let a recycled
+                     // unset-clock counter swallow a genuine new record.
+                     acked: r.acked !== false }));
       if (clean.length !== raw.length)
         log("已忽略本地存档中不合法的记录（" + (raw.length - clean.length) + " 条）");
       return clean.slice(-ARCHIVE_MAX);
@@ -706,25 +809,28 @@
   // Two cases are expected and must not duplicate rows:
   //  1. the same frame delivered twice within one session (never ACK it twice);
   //  2. a re-read after the cursor was never advanced (device resends on no ACK).
-  // Both look identical to an already-archived record, so a duplicate is simply
-  // skipped for display; what matters is that we still ACK it so the device
-  // advances instead of resending forever.
+  // Both look identical to a record that is on disk but not yet acknowledged, so
+  // only *pending* records are candidates. Comparing against acknowledged ones
+  // would be unsafe: while the RTC is unset the device stamps records with a
+  // counter that restarts at 0 after every power loss, so a genuine new run can
+  // collide with an old one and would then be skipped -- while still being ACKed,
+  // which consumes it for good.
   //
   // Identity is the RAW 32-bit field, never the normalised ts. Several unset-clock
   // records collapse to ts=null while being distinct runs (198000 s vs 253200 s);
-  // comparing only duration/type/state would call the second one a duplicate, skip
-  // it, and still ACK it -- destroying a record we never stored.
+  // comparing only duration/type/state would call the second one a duplicate.
   const identOf = r => r.raw !== undefined ? r.raw : (r.ts !== null ? r.ts : null);
 
-  function alreadyArchived(r) {
-    const k = identOf(r);
-    return archive.some(a =>
-      a.dur === r.dur && a.type === r.type && a.st === r.st && identOf(a) === k);
+  const sameRecord = (a, r) =>
+    a.dur === r.dur && a.type === r.type && a.st === r.st && identOf(a) === identOf(r);
+
+  function findPending(r) {
+    return archive.find(a => a.acked === false && sameRecord(a, r));
   }
 
   function archiveAdd(r) {
     archive.push({ ts: r.ts, raw: r.raw, dur: r.dur, type: r.type, st: r.st,
-                   seen: Date.now() });
+                   seen: Date.now(), acked: false });
     if (archive.length > ARCHIVE_MAX) archive = archive.slice(-ARCHIVE_MAX);
   }
 
@@ -777,6 +883,13 @@
       d.appendChild(n); d.appendChild(t); d.appendChild(u); d.appendChild(st);
       box.appendChild(d);
     });
+  }
+
+  // A hand-edited or older archive row can carry a `seen` that Date rejects;
+  // toISOString() would throw RangeError and abort the whole export.
+  function iso(ms) {
+    const d = new Date(ms);
+    return isFinite(d.getTime()) ? d.toISOString() : null;
   }
 
   function fmtFull(ts) {
@@ -869,7 +982,8 @@
         trigger: logTriggerText(r),
         st: r.st,
         st_text: logStateText(r),
-        archived_at: new Date(r.seen).toISOString()
+        acked: r.acked !== false,
+        archived_at: iso(r.seen)
       }))
     };
     download(`quange-logs-${stamp()}.json`, JSON.stringify(doc, null, 2), "application/json");
@@ -893,7 +1007,7 @@
         typeof id === "number" ? "0x" + id.toString(16).toUpperCase().padStart(8, "0") : "",
         clockNote(r) || (r.ts !== null ? "已对时" : ""),
         r.dur, logTriggerText(r), r.type, r.st, logStateText(r),
-        new Date(r.seen).toISOString()
+        iso(r.seen) || ""
       ].map(esc).join(","));
     });
     // BOM so Excel detects UTF-8 instead of mangling the Chinese headers.
@@ -921,7 +1035,7 @@
   async function fetchLogs() {
     if (readingLogs) return;
     readingLogs = true;
-    $("btnReadLogs").disabled = true;
+    setBusy(true);
 
     session = [];
     renderLogs();
@@ -949,17 +1063,20 @@
 
       got++;
       if (rec.ts === null) unknown++;
-      // Only skip when we are certain this run was already stored; anything else
-      // is a record we must not lose, so it goes in rather than being deduped away.
-      const isDup = alreadyArchived(rec);
+      // Only skip when this exact record is already on disk but unacknowledged
+      // (the device is resending it because our ACK never arrived). Anything else
+      // is a record we must not lose, so it is stored rather than deduped away.
+      const pending = findPending(rec);
+      const isDup = !!pending;
       if (isDup) dup++;
+      let added = null;
 
       // CRITICAL ORDER: persist first, ACK second. A record that reaches the log
       // was already consumed on the device, so it must survive a page reload.
       if (!isDup) {
         archiveAdd(rec);
         session.push(rec);
-        const added = archive[archive.length - 1];
+        added = archive[archive.length - 1];
         if (!saveArchive()) {
           failed++;
           // Roll back only the record that failed to persist. It was never ACKed,
@@ -979,19 +1096,28 @@
         }
         saved++;
       } else {
-        log("日志：重复记录（已存档，跳过）" + logTimeText(rec));
+        log("日志：重复记录（已在存档、尚未确认，跳过写入）" + logTimeText(rec));
       }
 
       log("日志：" + logTimeText(rec) + " " + fmtDur(rec.dur) + " " + logStateText(rec));
 
       if (!isDup) { renderLogs(); renderArchive(); }
       // ACK is sent for duplicates too: without it the device resends forever.
-      await send(frameLogAck(r.tsHex), "确认日志");
+      const acked = await send(frameLogAck(r.tsHex), "确认日志");
+      if (!acked) {
+        lastErr = "确认帧发送失败，设备会重发该条";
+        break;
+      }
+      // Only now is the record safe to treat as consumed: mark it confirmed so a
+      // later collision cannot be mistaken for a resend of this one.
+      const stored = isDup ? pending : added;
+      if (stored) { stored.acked = true; saveArchive(); }
     }
 
     readingLogs = false;
-    setConnected(!!chWrite);
-    $("btnReadLogs").disabled = !chWrite;
+    setBusy(false);
+    setConnected(isConnected());
+    $("btnReadLogs").disabled = !isConnected();
 
     renderLogs();
     renderArchive();
@@ -1033,7 +1159,12 @@
     let frame;
     try { frame = frameSetList(items); }
     catch (e) { log("无法保存：" + e.message); alert(e.message); return; }
-    await send(frame, "保存 " + items.length + " 条定时");
+    const ok = await send(frame, "保存 " + items.length + " 条定时");
+    if (!ok) { alert("保存失败：设备没有确认写入，请检查连接后重试"); return; }
+    // Remember what we wrote so the read-back frame can be compared; a write may
+    // succeed without any reply (protocol §8.2).
+    expectedList = items.map(it => ({ h: it.h, m: it.m, d: it.d }));
+    dirty = false;
     await new Promise(r => setTimeout(r, 1200));
     await readList();
   }
@@ -1071,8 +1202,8 @@
     $("btnConnect").onclick = () => connect(false);
     $("btnAll").onclick = () => connect(true);
     $("btnDisconnect").onclick = disconnect;
-    $("btnRefresh").onclick = refreshAll;
-    $("btnRead").onclick = readList;
+    $("btnRefresh").onclick = () => exclusive(refreshAll);
+    $("btnRead").onclick = () => exclusive(readList);
     $("btnReadLogs").onclick = () => {
       // Destructive and irreversible: the queue is consumed ACK by ACK, so make
       // the consequence explicit before touching the device.
@@ -1080,19 +1211,19 @@
                    "之后无法再通过蓝牙读回。\n\n" +
                    "记录会先写入本机存档，可以导出；确定开始读取吗？"))
         return;
-      fetchLogs();
+      exclusive(fetchLogs);
     };
     $("btnExportJson").onclick = exportJson;
     $("btnExportCsv").onclick = exportCsv;
     $("btnClearArchive").onclick = clearArchive;
-    $("btnSave").onclick = saveList;
+    $("btnSave").onclick = () => exclusive(saveList);
     $("btnAdd").onclick = () => {
       if (items.length >= MAX_ITEMS) return;
       items.push({ h: 3, m: 0, d: 5 });
-      renderItems();
+      dirty = true; renderItems(); log("已添加一条定时，尚未写入设备");
     };
-    $("btnStart").onclick = () => send(FRAME_START, "立即消杀");
-    $("btnStop").onclick = () => send(FRAME_STOP, "关闭");
+    $("btnStart").onclick = () => exclusive(() => send(FRAME_START, "立即消杀"));
+    $("btnStop").onclick = () => exclusive(() => send(FRAME_STOP, "关闭"));
 
     log("准备就绪。电池机型先长按设备按键 3 秒开机；USB 常供电机型不再自动关机，可直接连接。");
   }
