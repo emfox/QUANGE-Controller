@@ -74,6 +74,11 @@ class BemfaBridgeTests(unittest.TestCase):
         self.assertTrue(bemfa_bridge.parse_payload("on"))
         self.assertFalse(bemfa_bridge.parse_payload("off"))
         self.assertIsNone(bemfa_bridge.parse_payload("toggle"))
+        # 010-024 categories speak JSON instead of on/off strings.
+        self.assertTrue(bemfa_bridge.parse_payload('{"on": true, "v": 3}'))
+        self.assertFalse(bemfa_bridge.parse_payload('{"on": false}'))
+        self.assertIsNone(bemfa_bridge.parse_payload('{"v": 3}'))
+        self.assertIsNone(bemfa_bridge.parse_payload("{broken"))
 
     def test_status_decoding(self):
         # Idle, battery 100 %, next run present (protocol 5.1 sample).

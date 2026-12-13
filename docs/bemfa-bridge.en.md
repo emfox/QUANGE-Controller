@@ -17,6 +17,13 @@ Background and limits: [mi-home.en.md](mi-home.en.md) §5.1.
 2. Create a topic; the last three characters pick the Mi Home category:
    - `shajun006` → switch (what we need)
    - `shajun004` → sensor (optional, for state)
+
+> The console also offers `010`–`024` (`013` air purifier, `023` ventilator, ...), but the
+> official XiaoAI/Mi Home page only promises `001`–`009` and says anything else becomes a plain
+> node that is **not** synced to Mi Home. Whether `010+` shows up in a newer app is an experiment;
+> even if it does, the extra fields buy nothing here — a manual run is a fixed 180 s with no fan
+> speed or mode to map. Get the link working with `006` first. The bridge accepts both `on`/`off`
+> strings and JSON such as `{"on": true}`, so switching to `013` later only changes `--topic`.
 3. MQTT: `bemfa.com`, plain port `9501` (TLS `9503`); **the client id is the private key**,
    username/password empty.
 

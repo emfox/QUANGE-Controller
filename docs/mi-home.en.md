@@ -185,9 +185,10 @@ The account here is a **free Bemfa account of its own** (email, or WeChat QR log
 developer qualification; Mi Home only binds that third-party account through "Other platform
 devices", with no review. Bemfa is the lightest: create a topic in its console — **the last three
 characters pick the Mi Home category** (`001` socket, `002` light, `003` fan, `004` sensor,
-`005` air conditioner, `006` switch, `009` curtain; the console docs also list `010` thermostat,
-`011` water heater, `012` TV, `013` air purifier — check what Mi Home actually shows after
-binding) — then in Mi Home go to My → Other platform devices → Add → 巴法 and
+`005` air conditioner, `006` switch, `009` curtain; the console's category table now runs to
+`024` (including `013` air purifier and `023` ventilator), but the XiaoAI/Mi Home page only
+promises `001`–`009` and says the rest are not synced — `010+` is an experiment; check what Mi
+Home actually shows after binding) — then in Mi Home go to My → Other platform devices → Add → 巴法 and
 log in with the Bemfa account; the device syncs automatically. Switch devices only exchange
 `on` / `off`, which map exactly onto `DB 02 04 01` / `DB 02 04 00`; a second `004` topic can
 carry "sterilizing/idle, battery" in the temperature/humidity/switch fields so Mi Home shows

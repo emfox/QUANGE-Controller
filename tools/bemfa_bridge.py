@@ -25,6 +25,7 @@ Exit codes: 0 ok, 2 device not found, 3 write failed, 4 configuration error.
 
 import argparse
 import asyncio
+import json
 import os
 import sys
 import time
@@ -53,14 +54,26 @@ def command_frame(on: bool) -> bytes:
 
 
 def parse_payload(payload) -> bool | None:
-    """Bemfa/Mi Home sends 'on' or 'off' (possibly with whitespace)."""
+    """Accept both the legacy 'on'/'off' strings and the JSON device messages.
+
+    Mi Home's third-party sync (001-009) speaks the string form; the newer
+    categories (010-024, e.g. 013 air purifier) use JSON such as {"on": true}.
+    """
     if isinstance(payload, (bytes, bytearray)):
         payload = payload.decode("utf-8", "replace")
-    value = str(payload).strip().lower()
-    if value == "on":
+    value = str(payload).strip()
+    low = value.lower()
+    if low == "on":
         return True
-    if value == "off":
+    if low == "off":
         return False
+    if value.startswith("{"):
+        try:
+            obj = json.loads(value)
+        except ValueError:
+            return None
+        if isinstance(obj, dict) and isinstance(obj.get("on"), bool):
+            return obj["on"]
     return None
 
 
