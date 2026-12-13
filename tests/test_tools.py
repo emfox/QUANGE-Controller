@@ -1,4 +1,5 @@
 """Offline checks for the CLI tools: frame builders, validation, ROM identities."""
+import asyncio
 import hashlib
 import pathlib
 import sys
@@ -7,6 +8,7 @@ import unittest
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 
+import bemfa_bridge        # noqa: E402
 import mibeacon            # noqa: E402
 import ota_dump            # noqa: E402
 import rom_analyze         # noqa: E402
@@ -59,6 +61,49 @@ class FrameTests(unittest.TestCase):
         self.assertEqual(len(frames), 2480)
         self.assertEqual(end.hex().upper(),
                          "02FFAF0950F6000002FFAF0950F60000FBB1")
+
+
+class BemfaBridgeTests(unittest.TestCase):
+    def test_command_frames(self):
+        self.assertEqual(bemfa_bridge.command_frame(True), bytes.fromhex("DB020401"))
+        self.assertEqual(bemfa_bridge.command_frame(False), bytes.fromhex("DB020400"))
+
+    def test_payload_parsing(self):
+        for value in ("on", "ON", b" on\r\n", "Off"):
+            self.assertIsNotNone(bemfa_bridge.parse_payload(value))
+        self.assertTrue(bemfa_bridge.parse_payload("on"))
+        self.assertFalse(bemfa_bridge.parse_payload("off"))
+        self.assertIsNone(bemfa_bridge.parse_payload("toggle"))
+
+    def test_status_decoding(self):
+        # Idle, battery 100 %, next run present (protocol 5.1 sample).
+        frame = bytes.fromhex("BD0E020000B4000064" "6ADA5D30" "6AD9F882")
+        state = bemfa_bridge.parse_status(frame)
+        self.assertFalse(state["running"])
+        self.assertEqual(state["battery"], 100)
+        self.assertEqual(state["remaining_s"], 180)
+        # Running reply, 11 bytes, no next-run field.
+        running = bemfa_bridge.parse_status(bytes.fromhex("BD0B020100B4000064"))
+        self.assertTrue(running["running"])
+        self.assertIsNone(bemfa_bridge.parse_status(bytes.fromhex("BD0D0703000500")))
+
+    def test_bridge_maps_on_off_to_ble_and_sensor(self):
+        class FakeDevice:
+            last = None
+            async def set_running(self, on):
+                FakeDevice.last = on
+                return True
+
+        published = []
+        a = type("Args", (), {"sensor_topic": "shajun004",
+                              "publish": lambda self, topic, payload:
+                                  published.append((topic, payload))})()
+        bridge = bemfa_bridge.Bridge(a, FakeDevice())
+        self.assertTrue(asyncio.run(bridge.apply("on")))
+        self.assertTrue(FakeDevice.last)
+        self.assertEqual(published, [("shajun004/up", "##on")])
+        self.assertFalse(asyncio.run(bridge.apply(b"off")))
+        self.assertFalse(FakeDevice.last)
 
 
 class ImageTests(unittest.TestCase):

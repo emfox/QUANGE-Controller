@@ -117,6 +117,7 @@ Full field descriptions, reply parsing and the init sequence:
 │   ├── tc32_ram.py                    RAM/IO access matrix (constant propagation, read-only)
 │   ├── mibeacon.py                    MiBeacon broadcast codec (self-tested)
 │   ├── cmd_probe.py                   Send raw frames and log replies (read-only by default)
+│   ├── bemfa_bridge.py                Mi Home/Bemfa MQTT <-> BLE bridge (docs/bemfa-bridge.en.md)
 │   └── wxapkg_unpack.py              wxapkg unpacker (incl. the V1MMWX format)
 ├── tests/                             Offline unit tests (no device, no bleak)
 ├── requirements.txt                   Only for the scripts: bleak>=3,<4
@@ -141,7 +142,9 @@ Full field descriptions, reply parsing and the init sequence:
     ├── miniprogram.zh-CN.md          小程序结构与取包方法（Chinese）
     ├── miniprogram.en.md             Mini program internals (English)
     ├── mi-home.zh-CN.md               Mi Home: feasibility and boundaries (Chinese)
-    └── mi-home.en.md                  Mi Home: feasibility and boundaries (English)
+    ├── mi-home.en.md                  Mi Home: feasibility and boundaries (English)
+    ├── bemfa-bridge.zh-CN.md          Bemfa bridge: XiaoAI/Mi Home control (Chinese)
+    └── bemfa-bridge.en.md             Bemfa bridge: XiaoAI/Mi Home control (English)
 ```
 
 ---

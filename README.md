@@ -107,6 +107,7 @@ python tools/set_timer.py -n kHID --query            # 只按某个前缀找
 │   ├── tc32_ram.py                    RAM/IO 访问矩阵（常量传播，只读）
 │   ├── mibeacon.py                    MiBeacon 广播编解码（含自检）
 │   ├── cmd_probe.py                   发原始帧并记录回包（默认只读；破坏性帧需 --destructive）
+│   ├── bemfa_bridge.py                米家/巴法云 MQTT ↔ BLE 桥（见 docs/bemfa-bridge.zh-CN.md）
 │   └── wxapkg_unpack.py               wxapkg 解包器（含 V1MMWX 新格式）
 ├── tests/                             离线单元测试（无设备、无 bleak 依赖）
 ├── requirements.txt                   仅脚本版需要：bleak>=3,<4
@@ -131,6 +132,7 @@ python tools/set_timer.py -n kHID --query            # 只按某个前缀找
     ├── miniprogram.zh-CN.md           小程序结构与取包方法（中文）
     ├── miniprogram.en.md              Mini program internals (English)
     ├── mi-home.zh-CN.md               接入米家：可行性与边界（中文）
+    ├── bemfa-bridge.zh-CN.md          巴法云桥接：让小爱/米家控制本机（中文）
     └── mi-home.en.md                  Mi Home: feasibility and boundaries (English)
 ```
 

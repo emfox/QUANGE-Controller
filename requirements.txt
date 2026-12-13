@@ -1,1 +1,2 @@
 bleak>=3.0,<4
+paho-mqtt>=2.0     # only for tools/bemfa_bridge.py
